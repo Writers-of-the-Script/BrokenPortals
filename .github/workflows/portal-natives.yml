@@ -1,0 +1,157 @@
+name: portal_rapier natives
+
+on:
+    workflow_dispatch:
+
+concurrency:
+    group: portal-natives-${{ github.ref }}
+    cancel-in-progress: true
+
+env:
+    RUST_TOOLCHAIN: nightly-2026-01-29
+    CRATE_DIR: natives/portal_rapier
+    NATIVES_OUT: src/main/resources/natives/portal_rapier
+
+jobs:
+    unix:
+        name: ${{ matrix.out }}
+        runs-on: docker
+        container:
+            image: messense/cargo-zigbuild@sha256:4c18634a3d9c7775683b0f1e313584770d32216623a1273a104b634fa294bf4c
+        strategy:
+            fail-fast: false
+            matrix:
+                include:
+                    - { triple: x86_64-unknown-linux-gnu,  zig: x86_64-unknown-linux-gnu.2.17,  lib: libportal_rapier.so,    out: portal_rapier_x86_64_linux.so }
+                    - { triple: aarch64-unknown-linux-gnu, zig: aarch64-unknown-linux-gnu.2.17, lib: libportal_rapier.so,    out: portal_rapier_aarch64_linux.so }
+                    - { triple: x86_64-apple-darwin,       zig: x86_64-apple-darwin,            lib: libportal_rapier.dylib, out: portal_rapier_x86_64_macos.dylib }
+                    - { triple: aarch64-apple-darwin,      zig: aarch64-apple-darwin,           lib: libportal_rapier.dylib, out: portal_rapier_aarch64_macos.dylib }
+        steps:
+            - name: Install node and git
+              run: apt-get update -qq && DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends nodejs git ca-certificates
+
+            - uses: actions/checkout@v7
+
+            - name: Toolchain
+              run: |
+                  rustup toolchain install "$RUST_TOOLCHAIN" --profile minimal --target "${{ matrix.triple }}"
+                  rustup show active-toolchain
+
+            - name: Build
+              working-directory: ${{ env.CRATE_DIR }}/rapier
+              run: cargo zigbuild --release --locked --target "${{ matrix.zig }}"
+
+            - name: Stage
+              run: |
+                  mkdir -p dist
+                  cp "$CRATE_DIR/target/${{ matrix.triple }}/release/${{ matrix.lib }}" "dist/${{ matrix.out }}"
+                  ls -la dist
+
+            - uses: actions/upload-artifact@v3
+              with:
+                  name: ${{ matrix.out }}
+                  path: dist/${{ matrix.out }}
+                  if-no-files-found: error
+
+    windows:
+        name: ${{ matrix.out }}
+        runs-on: docker
+        container:
+            image: messense/cargo-xwin@sha256:f3e680c963eff35f77908c78d97ac095d4bef1f69e4fe200447576b34cd251cb
+        strategy:
+            fail-fast: false
+            matrix:
+                include:
+                    - { triple: x86_64-pc-windows-msvc,  out: portal_rapier_x86_64_windows.dll }
+                    - { triple: aarch64-pc-windows-msvc, out: portal_rapier_aarch64_windows.dll }
+        steps:
+            - name: Install node and git
+              run: apt-get update -qq && DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends nodejs git ca-certificates
+
+            - uses: actions/checkout@v7
+
+            - name: Toolchain
+              run: |
+                  rustup toolchain install "$RUST_TOOLCHAIN" --profile minimal --target "${{ matrix.triple }}"
+                  rustup show active-toolchain
+
+            - name: Build
+              working-directory: ${{ env.CRATE_DIR }}/rapier
+              env:
+                  XWIN_SDK_VERSION: "10.0.22621"
+              run: cargo xwin build --release --locked --target "${{ matrix.triple }}"
+
+            - name: Stage
+              run: |
+                  mkdir -p dist
+                  cp "$CRATE_DIR/target/${{ matrix.triple }}/release/portal_rapier.dll" "dist/${{ matrix.out }}"
+                  ls -la dist
+
+            - uses: actions/upload-artifact@v3
+              with:
+                  name: ${{ matrix.out }}
+                  path: dist/${{ matrix.out }}
+                  if-no-files-found: error
+
+    pack:
+        needs: [unix, windows]
+        runs-on: docker
+        steps:
+            - uses: actions/checkout@v7
+
+            - uses: actions/download-artifact@v3
+              with:
+                  path: artifacts
+
+            - name: Pack
+              run: |
+                  mkdir -p "$NATIVES_OUT"
+                  python3 - <<'PY'
+                  import os, pathlib, zipfile
+                  names = [
+                      "portal_rapier_x86_64_linux.so", "portal_rapier_aarch64_linux.so",
+                      "portal_rapier_x86_64_macos.dylib", "portal_rapier_aarch64_macos.dylib",
+                      "portal_rapier_x86_64_windows.dll", "portal_rapier_aarch64_windows.dll",
+                  ]
+                  found = {p.name: p for p in pathlib.Path("artifacts").rglob("*") if p.is_file()}
+                  missing = [n for n in names if n not in found]
+                  if missing:
+                      raise SystemExit(f"missing natives: {missing}")
+                  out = pathlib.Path(os.environ["NATIVES_OUT"]) / "portal_rapier_binaries.zip"
+                  # Fixed timestamps so an unchanged build gives a byte-identical zip (no spurious commits).
+                  with zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED, compresslevel=9) as z:
+                      for n in names:
+                          info = zipfile.ZipInfo(n, date_time=(2026, 1, 1, 0, 0, 0))
+                          info.compress_type = zipfile.ZIP_DEFLATED
+                          info.external_attr = 0o644 << 16
+                          z.writestr(info, found[n].read_bytes())
+                  print(out, out.stat().st_size, "bytes")
+                  PY
+
+            - uses: actions/upload-artifact@v3
+              with:
+                  name: portal_rapier_binaries
+                  path: ${{ env.NATIVES_OUT }}/portal_rapier_binaries.zip
+
+            -   name: Commit natives
+                if: github.event_name == 'push' || github.event_name == 'workflow_dispatch'
+                timeout-minutes: 5
+                env:
+                    GIT_TERMINAL_PROMPT: "0"
+                    GCM_INTERACTIVE: "never"
+                    GIT_TRACE: "1"
+                    GIT_TRACE_CURL_NO_DATA: "1"
+                    GIT_CURL_VERBOSE: "1"
+                run: |
+                    git config user.name 'github-actions'
+                    git config user.email 'actions@noreply.localhost'
+                    git add "$NATIVES_OUT/portal_rapier_binaries.zip"
+                    if git diff --cached --quiet; then
+                      echo "natives unchanged"
+                      exit 0
+                    fi
+                    git check-attr filter -- "$NATIVES_OUT/portal_rapier_binaries.zip"
+                    git commit -m "Automated portal_rapier_binaries natives build [skip ci]"
+                    # someone may have pushed while the natives built
+                    timeout 60 git pull --rebase --no-edit
+                    timeout 120 git push

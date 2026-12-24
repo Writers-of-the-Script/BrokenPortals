@@ -1,0 +1,13 @@
+{
+  "block.brokenportals.portal_action": "Portal Action",
+  "block.brokenportals.portal_controller": "Portal Controller",
+  "block.brokenportals.portal_extender": "Portal Extender (Legacy)",
+  "item.brokenportals.action_builder": "Action Builder",
+  "item.brokenportals.long_fall_boots": "Aperture Science Long Fall Boots",
+  "item.brokenportals.portal_action": "Portal Action",
+  "item.brokenportals.portal_controller": "Portal Controller",
+  "item.brokenportals.portal_extender": "Portal Extender (Legacy)",
+  "item.brokenportals.portal_gun": "Aperture Science Handheld Portal Device",
+  "item.brokenportals.portal_linker": "Portal Builder",
+  "itemGroup.brokenportals.tbs": "BrokenPortals"
+}

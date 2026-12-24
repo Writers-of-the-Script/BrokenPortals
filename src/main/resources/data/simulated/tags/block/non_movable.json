@@ -1,0 +1,8 @@
+{
+    "replace": false,
+    "values": [
+        { "id": "brokenportals:portal_controller", "required": false },
+        { "id": "brokenportals:portal_extender", "required": false },
+        { "id": "brokenportals:portal_action", "required": false }
+    ]
+}

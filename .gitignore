@@ -1,0 +1,12 @@
+**/.gradle/
+**/build/
+!**/src/main/**/build/
+.idea/
+!.idea/icon.png
+*.iml
+.DS_Store
+.kotlin/
+**/run-data/
+**/run/
+!**/src/main/**/run/
+target/

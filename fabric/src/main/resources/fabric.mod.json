@@ -1,0 +1,39 @@
+{
+    "schemaVersion": 1,
+    "id": "${mod_id}",
+    "version": "${mod_version}",
+    "name": "${mod_name}",
+    "description": "${mod_description}",
+    "authors": [
+        "${mod_authors}"
+    ],
+    "license": "OSL-3.0",
+    "icon": "logo.png",
+    "environment": "*",
+    "contact": {
+        "issues": "https://discord.gg/nullnullnullnull"
+    },
+    "entrypoints": {
+        "main": [
+          "dev.dominiklol.brokenportals.fabric.BPFabric"
+        ],
+        "client": [
+          "dev.dominiklol.brokenportals.fabric.BPFabricClient"
+        ],
+        "fabric-datagen": [
+            "net.thebrokenscript.brokencore.fabric.BCDataGenFabric"
+        ]
+    },
+    "mixins": [
+        "${mod_id}.mixins.json",
+        "${mod_id}-fabric.mixins.json"
+    ],
+    "accessWidener": "META-INF/brokenportals.accesswidener",
+    "depends": {
+        "fabricloader": ">=${fabric_loader_version}",
+        "minecraft": "~${minecraft_version}",
+        "java": ">=21",
+        "fabric-api": "*",
+        "brokencore": "*"
+    }
+}

@@ -1,0 +1,7 @@
+{
+  "variants": {
+    "": {
+      "model": "brokenportals:block/portal_action"
+    }
+  }
+}

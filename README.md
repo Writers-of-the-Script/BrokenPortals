@@ -1,0 +1,9 @@
+# BrokenPortals
+
+Seamless, cross-dimension, relative position-based portals.
+
+## License
+
+This library is licensed under the Open Software License v3.0. You are free to fork, modify, or embed the library in your mods, provided your changes remain free and open-source, and you credit us in your changes.
+
+Jar-in-Jar-ing this library is allowed, and in fact encouraged as the primary way for users to get the library. It is, however, also uploaded to Modrinth for people to download if necessary. Simply Jar-in-Jar-ing the library doesn't require credit as long as you don't modify it. Modifications require credit.

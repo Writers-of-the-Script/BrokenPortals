@@ -1,0 +1,5 @@
+portal_rapier_binaries.zip contains native libraries built from Sable's Rapier crate (PolyForm Shield License 1.0.0,
+https://polyformproject.org/licenses/shield/1.0.0, see LICENSE-SABLE.md; https://github.com/ryanhcode/sable),
+with changes by the IPSable authors and The Broken Script (Apache License 2.0, see LICENSE-APACHE-2.0), linked
+against the Rapier physics engine (Apache License 2.0, https://github.com/dimforge/rapier).
+Source: natives/portal_rapier in Portal[change name later] repository.

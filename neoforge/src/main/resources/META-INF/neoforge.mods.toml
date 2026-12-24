@@ -1,0 +1,65 @@
+modLoader="javafml"
+loaderVersion="[1,)"
+license="${mod_license}"
+issueTrackerURL="https://discord.gg/nullnullnullnull"
+
+[[mods]]
+modId="${mod_id}"
+version="${mod_version}"
+displayName="${mod_name}"
+updateJSONURL="https://api.modrinth.com/updates/brokenportals/forge_updates.json?neoforge=only"
+displayURL="https://modrinth.com/mod/brokenportals"
+logoFile= "logo.png"
+credits="${mod_credits}"
+authors="${mod_authors}"
+description='''${mod_description}'''
+
+[[mixins]]
+config="${mod_id}.mixins.json"
+
+[[mixins]]
+config="${mod_id}-neoforge.mixins.json"
+
+[[accessTransformers]]
+file="META-INF/accesstransformer.cfg"
+
+[[dependencies.${mod_id}]]
+    modId="neoforge"
+    type="required"
+    versionRange="[${minecraft_version - '1.'}.${neoforge_version},)"
+    ordering="NONE"
+    side="BOTH"
+
+[[dependencies.${mod_id}]]
+    modId="minecraft"
+    type="required"
+    versionRange="[${minecraft_version},)"
+    ordering="NONE"
+    side="BOTH"
+
+[[dependencies.${mod_id}]]
+    modId = "brokencore"
+    type = "REQUIRED"
+    versionRange = "[0,)"
+    ordering = "NONE"
+    side = "BOTH"
+
+[[dependencies.${mod_id}]]
+    modId = "embeddium"
+    type = "INCOMPATIBLE"
+    reason = "use sodium instead"
+
+[[dependencies.${mod_id}]]
+    modId = "oculus"
+    type = "INCOMPATIBLE"
+    reason = "use iris instead"
+
+[[dependencies.${mod_id}]]
+    modId = "voxy"
+    type = "INCOMPATIBLE"
+    reason = "use distanthorizons instead"
+
+[[dependencies.${mod_id}]]
+    modId = "roxy"
+    type = "INCOMPATIBLE"
+    reason = "use distanthorizons instead"

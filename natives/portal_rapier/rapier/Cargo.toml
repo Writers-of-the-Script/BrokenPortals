@@ -1,0 +1,27 @@
+[package]
+name = "portal_rapier"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+marten.workspace = true
+
+fern.workspace = true
+jni.workspace = true
+colored.workspace = true
+log.workspace = true
+humantime.workspace = true
+
+rapier3d = { path = "../engine/rapier/crates/rapier3d", features = [
+    "simd-nightly",
+    "parallel",
+] }
+#rapier3d = { version = "0.26.1", features = [ "simd-stable" ] }
+
+rayon = "1.10.0"
+dashmap = "7.0.0-rc2"
+
+[lib]
+crate-type = ["cdylib", "lib"]
+name = "portal_rapier"
+path = "src/lib.rs"

@@ -1,0 +1,27 @@
+portal_rapier: The Broken Script's build of Sable's Rapier natives with portal-physics extensions.
+
+Contents and licences
+---------------------
+rapier/, marten/, Cargo.toml, Cargo.lock, container/, .cargo/, rust-toolchain.toml
+    Sable's native crate (https://github.com/ryanhcode/sable, sable_rapier/src/main/rust, release 2.0.6),
+    by RyanHCode and contributors. PolyForm Shield License 1.0.0, see LICENSE-SABLE.md.
+    Includes changes by the IPSable authors (https://github.com/Alex-Guha/immersive-portals-aeronautics,
+    commit f5e0471d59407a99c4abd0f084d5a4f2e236f2b8): rapier/src/ipl_ext.rs (new), edits throughout
+    rapier/src (atlas world, charts, clip regions, image colliders, rope seams) and the workspace manifests,
+    contributed under the Apache License 2.0 (LICENSE-APACHE-2.0).
+
+engine/rapier/
+    The Rapier physics engine (https://github.com/dimforge/rapier), Sable's fork ryanhcode/rapier@38e92f1,
+    with the IPSable image-collider and portal-frame changes. Apache License 2.0, see engine/rapier/LICENSE.
+
+Changes made for The Broken Script
+----------------------------------
+- Crate and library renamed sable_rapier -> portal_rapier.
+- The extension JNI class renamed ipl.sable.natives.IplRapierNatives ->
+  dev.dominiklol.brokenportals.impl.compat.sable.PortalRapierNatives.
+- Log prefix [ipl-natives] -> [portal-natives].
+- Windows is built with cargo-xwin (MSVC) as upstream Sable does; IPSable's MinGW-only build script and
+  import-descriptor fixer are not included.
+- .cargo/config.toml restored to Sable's upstream version.
+
+Sable's own JNI surface (dev.ryanhcode.sable.physics.impl.rapier.Rapier3D, 53 methods) is unchanged.
