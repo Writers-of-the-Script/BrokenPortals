@@ -13,7 +13,7 @@ class BuildInfo private constructor(
         val Project.buildInfo: BuildInfo
             get() {
                 val buildNumber = System.getenv("GITHUB_RUN_NUMBER")
-                val buildStr = buildNumber?.let { "-build.${it.toInt() + 1118}" } ?: ""
+                val buildStr = buildNumber?.let { "-build.${it.toInt()}" } ?: ""
                 val version = "${"mod_version"()}+mc${"minecraft_version"()}$buildStr"
                 val publishToPublic = System.getenv("PUBLISH_TO_PUBLIC_REPO") != null && System.getenv("PUBLISH_TO_PUBLIC_REPO") != ""
 
