@@ -11,3 +11,8 @@ Jar-in-Jar-ing this library is allowed, and in fact encouraged as the primary wa
 ### Natives License
 
 The native code (found in `natives/`) is partially derived from [IPSable](https://github.com/r2smith141/IPSable), and is therefore licensed under Apache-2.0.
+
+
+#### Note
+
+If any credits, attributions, or usage acknowledgements are missing from this mod, please let us know so we can correct them and/or probably contact DominikLOL or RedstoneWizard08 on Discord
