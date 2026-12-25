@@ -12,6 +12,8 @@ data class ActionLoop(
     val right: Double = 0.0,
     val up: Double = 0.0,
     val front: Double = 0.0,
+    val width: Double = 0.0,
+    val height: Double = 0.0,
 ) {
     fun save() = CompoundTag().apply {
         putBoolean("enabled", enabled)
@@ -20,6 +22,8 @@ data class ActionLoop(
         putDouble("right", right)
         putDouble("up", up)
         putDouble("front", front)
+        putDouble("width", width)
+        putDouble("height", height)
     }
 
     companion object {
@@ -32,6 +36,8 @@ data class ActionLoop(
             Endec.DOUBLE.fieldOf("right", ActionLoop::right),
             Endec.DOUBLE.fieldOf("up", ActionLoop::up),
             Endec.DOUBLE.fieldOf("front", ActionLoop::front),
+            Endec.DOUBLE.fieldOf("width", ActionLoop::width),
+            Endec.DOUBLE.fieldOf("height", ActionLoop::height),
             ::ActionLoop
         )
 
@@ -39,6 +45,7 @@ data class ActionLoop(
             tag.getBoolean("enabled"),
             tag.getDouble("seconds").takeIf { it.isFinite() && it >= MIN_SECONDS } ?: 2.0,
             tag.getDouble("roll"), tag.getDouble("right"), tag.getDouble("up"), tag.getDouble("front"),
+            tag.getDouble("width"), tag.getDouble("height"),
         )
     }
 }

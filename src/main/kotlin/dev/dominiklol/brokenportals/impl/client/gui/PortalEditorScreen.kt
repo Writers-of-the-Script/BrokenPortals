@@ -46,6 +46,7 @@ class PortalEditorScreen(state: PortalEditorState) : PortalTabbedScreen(Componen
     private var copyShape = false
     private var side = 0
     private var passThrough = false
+    private var customThickness = false
     private var noSelfRender = false
     private var mobVision = false
     private var interpolateGeometry = false
@@ -55,7 +56,7 @@ class PortalEditorScreen(state: PortalEditorState) : PortalTabbedScreen(Componen
     private var destroyButton: Button? = null
     private var destroyArmedUntil = 0L
 
-    override val tabs = listOf("Shape", "Facing", "Link", "Options")
+    override val tabs = listOf("Shape", "Facing", "Link", "Collision", "Options")
 
     init {
         load(state)
@@ -70,7 +71,7 @@ class PortalEditorScreen(state: PortalEditorState) : PortalTabbedScreen(Componen
     private fun load(s: PortalEditorState) {
         pos = BlockPos.of(s.pos)
         dimension = s.dim
-        (val shape, val facing, val link, val flags, val name) = s.config
+        (val shape, val facing, val link, val flags, val name, val thicknessBox) = s.config
         text[PORTAL_NAME] = name
 
         mode = shape.mode
@@ -80,6 +81,13 @@ class PortalEditorScreen(state: PortalEditorState) : PortalTabbedScreen(Componen
         text[U] = fmt(shape.offsetUp)
         text[F] = fmt(shape.offsetFront)
         text[T] = fmt(shape.thickness)
+        customThickness = thicknessBox.enabled
+        text[CW] = fmt(thicknessBox.width)
+        text[CH] = fmt(thicknessBox.height)
+        text[CD] = fmt(thicknessBox.depth)
+        text[CR] = fmt(thicknessBox.right)
+        text[CU] = fmt(thicknessBox.up)
+        text[CF] = fmt(thicknessBox.front)
 
         front = Direction.from3DDataValue(facing.front)
         top = Direction.from3DDataValue(facing.top)
@@ -135,6 +143,7 @@ class PortalEditorScreen(state: PortalEditorState) : PortalTabbedScreen(Componen
             TAB_FACING -> facingTab()
             TAB_LINK -> linkTab()
             TAB_OPTIONS -> optionsTab()
+            TAB_COLLISION -> collisionTab()
         }
     }
 
@@ -156,7 +165,7 @@ class PortalEditorScreen(state: PortalEditorState) : PortalTabbedScreen(Componen
         y = row(1)
         numberField("Width", W, left, y, fixed)
         numberField("Height", H, left + 120, y, fixed)
-        numberField("Thickness", T, left + 240, y, sized)
+        numberField("Thickness", T, left + 240, y, sized && !customThickness)
 
         y = row(2)
         numberField("Right", R, left, y, fixed)
@@ -263,6 +272,40 @@ class PortalEditorScreen(state: PortalEditorState) : PortalTabbedScreen(Componen
         if (!canMirror) hint("Unlink the controller and disable N:1", left + 110, y)
     }
 
+    private fun collisionTab() {
+        var y = row(0)
+        addRenderableWidget(checkbox("Pass-through", passThrough, left, y) {
+            passThrough = it
+        })
+        hint("Remove local block collisions near the opening", left + 120, y)
+
+        y = row(1)
+        addRenderableWidget(checkbox("Custom thickness box", customThickness, left, y) {
+            customThickness = it
+            needsRebuild = true
+        })
+        addRenderableWidget(Button.builder(Component.literal("Match aperture")) {
+            text[CW] = text[W].orEmpty()
+            text[CH] = text[H].orEmpty()
+            text[CD] = text[T].orEmpty()
+            for (key in listOf(CR, CU, CF)) text[key] = "0"
+            needsRebuild = true
+        }.bounds(left + 230, y, 120, 20).build()).active = customThickness && mode != EditorShapeMode.INFINITE
+
+        y = row(2)
+        numberField("Width", CW, left, y, customThickness)
+        numberField("Height", CH, left + 120, y, customThickness)
+        numberField("Depth", CD, left + 240, y, customThickness)
+
+        y = row(3)
+        numberField("Right", CR, left, y, customThickness)
+        numberField("Up", CU, left + 120, y, customThickness)
+        numberField("Front", CF, left + 240, y, customThickness)
+
+        hint("Offsets are relative to the portal center.", left, row(4))
+        hint("Green outline: custom collision volume.", left, row(5))
+    }
+
     private fun optionsTab() {
         var y = row(0)
         addRenderableWidget(checkbox("Hidden", noRender, left, y) { noRender = it })
@@ -274,7 +317,7 @@ class PortalEditorScreen(state: PortalEditorState) : PortalTabbedScreen(Componen
 
         y = row(2)
         addRenderableWidget(checkbox("Pass-through", passThrough, left, y) { passThrough = it })
-        hint("blocks in the \"Thickness\" box don't collide in the opening", left + 110, y)
+        hint("Configure the removal box in the Collision tab", left + 110, y)
 
         y = row(3)
         addRenderableWidget(checkbox("Mob vision", mobVision, left, y) { mobVision = it })
@@ -388,6 +431,20 @@ class PortalEditorScreen(state: PortalEditorState) : PortalTabbedScreen(Componen
             return null
         }
 
+        val thickness = EditorThicknessBox(
+            customThickness,
+            number(CW, "Collision width", customThickness, 1.0) ?: return null,
+            number(CH, "Collision height", customThickness, 1.0) ?: return null,
+            number(CD, "Collision depth", customThickness, 1.0) ?: return null,
+            number(CR, "Collision right", customThickness, 0.0) ?: return null,
+            number(CU, "Collision up", customThickness, 0.0) ?: return null,
+            number(CF, "Collision front", customThickness, 0.0) ?: return null,
+        )
+        if (customThickness && minOf(thickness.width, thickness.height, thickness.depth) <= 0.0) {
+            localMessage = StatusLine.error("Collision box dimensions must be positive")
+            return null
+        }
+
         val facing = EditorFacing(
             front.get3DDataValue(),
             top.get3DDataValue(),
@@ -417,6 +474,7 @@ class PortalEditorScreen(state: PortalEditorState) : PortalTabbedScreen(Componen
             EditorFlags(exitOnly, noRender, copyShape && linked, side, passThrough, roll.toFloat(), noSelfRender,
                 interpolateGeometry, mirror, mobVision),
             text[PORTAL_NAME].orEmpty(),
+            thickness,
         )
     }
 
@@ -457,6 +515,17 @@ class PortalEditorScreen(state: PortalEditorState) : PortalTabbedScreen(Componen
             .move(forward.stepX * offset, forward.stepY * offset, forward.stepZ * offset)
     }
 
+    fun previewThicknessBox(): AABB? {
+        if (!customThickness) return null
+        val orientation = previewOrientation() ?: return null
+        val center = previewBox()?.center ?: return null
+        fun num(key: String, fallback: Double) = text[key]?.toDoubleOrNull()?.takeIf { it.isFinite() } ?: fallback
+        return EditorThicknessBox(
+            true, num(CW, 1.0), num(CH, 1.0), num(CD, 1.0),
+            num(CR, 0.0), num(CU, 0.0), num(CF, 0.0)
+        ).box()?.worldBox(orientation, center)
+    }
+
     fun previewOrientation(): PortalOrientation? = PortalOrientation(front, top, mirrored).takeIf { it.isValid }
 
     fun previewRoll(): Float = text[ROLL]?.toDoubleOrNull()?.takeIf { it.isFinite() }?.toFloat() ?: 0f
@@ -478,7 +547,8 @@ class PortalEditorScreen(state: PortalEditorState) : PortalTabbedScreen(Componen
         private const val TAB_SHAPE = 0
         private const val TAB_FACING = 1
         private const val TAB_LINK = 2
-        private const val TAB_OPTIONS = 3
+        private const val TAB_COLLISION = 3
+        private const val TAB_OPTIONS = 4
 
         private const val W = "w"
         private const val H = "h"
@@ -486,6 +556,12 @@ class PortalEditorScreen(state: PortalEditorState) : PortalTabbedScreen(Componen
         private const val U = "u"
         private const val F = "f"
         private const val T = "t"
+        private const val CW = "collisionWidth"
+        private const val CH = "collisionHeight"
+        private const val CD = "collisionDepth"
+        private const val CR = "collisionRight"
+        private const val CU = "collisionUp"
+        private const val CF = "collisionFront"
         private const val PLANE = "plane"
         private const val ROLL = "roll"
         private const val LX = "lx"

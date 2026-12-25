@@ -14,7 +14,9 @@ data class PortalPlane(val box: AABB, val axis: Direction.Axis) {
 
     fun signedDistance(p: Vec3): Double = p.get(axis) - center.get(axis)
 
-    fun containsLaterally(p: Vec3, margin: Double = 0.0): Boolean = Direction.Axis.entries.all { a ->
+    val hasArea: Boolean = Direction.Axis.entries.all { it == axis || box.max(it) > box.min(it) }
+
+    fun containsLaterally(p: Vec3, margin: Double = 0.0): Boolean = hasArea && Direction.Axis.entries.all { a ->
         a == axis || (p.get(a) >= box.min(a) - margin && p.get(a) <= box.max(a) + margin)
     }
 
@@ -41,7 +43,7 @@ data class PortalPlane(val box: AABB, val axis: Direction.Axis) {
             Direction.Axis.Y -> Vec3(u, c, v)
             Direction.Axis.Z -> Vec3(u, v, c)
         }
-        val (ua, va) = when (axis) {
+        val [ua, va] = when (axis) {
             Direction.Axis.X -> Direction.Axis.Y to Direction.Axis.Z
             Direction.Axis.Y -> Direction.Axis.X to Direction.Axis.Z
             Direction.Axis.Z -> Direction.Axis.X to Direction.Axis.Y

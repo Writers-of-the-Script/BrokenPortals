@@ -85,13 +85,16 @@ class PortalTransform(
             boxA: AABB, a: PortalOrientation, rollA: Float,
             boxB: AABB, b: PortalOrientation, rollB: Float,
             axisA: Direction.Axis = a.front.axis, axisB: Direction.Axis = b.front.axis,
+            allowUnequalApertures: Boolean = false,
         ): PortalTransform? {
             if (!a.isValid || !b.isValid || a.mirrored != b.mirrored) return null
 
             val r = b.matrix.mul(a.matrix.transpose())
             if (r.determinant != 1) return null
 
-            if (!sameApertureSize(boxA, a, axisA, boxB, b, axisB)) return null
+            if (allowUnequalApertures) {
+                if (r.transform(Direction.fromAxisAndDirection(axisA, Direction.AxisDirection.POSITIVE)).axis != axisB) return null
+            } else if (!sameApertureSize(boxA, a, axisA, boxB, b, axisB)) return null
 
             val base = toMatrix3d(r)
             var m = Matrix3d(base)

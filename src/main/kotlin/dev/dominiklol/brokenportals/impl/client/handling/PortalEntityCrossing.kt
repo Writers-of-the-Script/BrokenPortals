@@ -447,7 +447,7 @@ object PortalEntityCrossing {
 
     @JvmStatic
     fun straddles(box: AABB, plane: PortalPlane): Boolean {
-        if (!box.intersects(plane.quadBox.inflate(0.05))) return false
+        if (!plane.hasArea || !box.intersects(plane.quadBox.inflate(0.05))) return false
         val c = plane.center.get(plane.axis)
         return box.min(plane.axis) < c && box.max(plane.axis) > c
     }

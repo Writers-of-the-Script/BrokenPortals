@@ -530,7 +530,7 @@ object PortalApi {
         if (oa.mirrored != ob.mirrored) return PortalFailure.MIRROR_MISMATCH
         if (!a.boxReady) a.refreshBox()
         if (!b.boxReady) b.refreshBox()
-        if (!PortalTransform.sameApertureSize(a.portalBox, oa, a.portalAxis, b.portalBox, ob, b.portalAxis)) {
+        if (!a.nominalAperturesMatch(b)) {
             return PortalFailure.SIZE_MISMATCH
         }
         if (a.transformTo(b) == null || b.transformTo(a) == null) return PortalFailure.INCOMPATIBLE
@@ -700,6 +700,7 @@ object PortalApi {
         if (result is PortalResult.Ok) {
             val portal = result.value
             setPassThrough(portal, backed || source.passThrough)
+            setThicknessBox(portal, source.thicknessBox)
             setVisible(portal, !source.noRender)
             setRenderingOptions(portal, source.noSelfRender, source.interpolateGeometry)
             if (!backed) setPlaneOffset(portal, source.planeOffset)
@@ -1092,6 +1093,15 @@ object PortalApi {
         portal.markChanged()
     }
 
+    /** Set an independent passthrough volume. null restores aperture-based collision removal. */
+    @JvmStatic
+    fun setThicknessBox(portal: PortalControllerBlockEntity, box: PortalThicknessBox?) {
+        portal.level?.let(::requireServerThread)
+        if (portal.thicknessBox == box) return
+        portal.thicknessBox = box
+        portal.markChanged()
+    }
+
     @JvmStatic
     fun setPlaneOffset(portal: PortalControllerBlockEntity, offset: Double): PortalResult<Unit> {
         portal.level?.let(::requireServerThread)
@@ -1184,13 +1194,13 @@ object PortalApi {
         val to = PortalRoutes.partner(level.server, from, entity as? ServerPlayer) ?: return err(PortalFailure.NOT_LINKED)
         val transform = from.transformTo(to) ?: return err(PortalFailure.INCOMPATIBLE)
         val dest = to.level as? ServerLevel ?: return err(PortalFailure.NOT_LOADED)
-        if (!allowsTeleport(entity, from, to)) return err(PortalFailure.FILTERED)
+        if (!from.hasOpenAperture || !allowsTeleport(entity, from, to)) return err(PortalFailure.FILTERED)
 
         (val pos1 = pos, val yaw, val pitch, val motion1 = motion) = PortalTeleport.map(entity, transform)
         val exit = to.portalPlane
         val side =
             PortalExitSpot.sideOf(exit, transform.point(entity.eyePosition), transform.vector(entity.deltaMovement))
-        val pos = PortalTeleport.findExitPlacement(dest, entity, pos1, exit, side)
+        val pos = PortalTeleport.findExitPlacement(dest, entity, pos1, exit, side, allowOutsideAperture = from.hasIndependentSize(to))
             ?: return err(PortalFailure.NO_ROOM)
         val motion = PortalFling.exitVelocity(motion1, exit, side)
 
@@ -1238,6 +1248,7 @@ object PortalApi {
 
     @JvmStatic
     fun acceptsFrom(portal: PortalControllerBlockEntity, at: Vec3): Boolean {
+        if (!portal.hasOpenAperture) return false
         val step = portal.planeForward.axisDirection.step
         val open = when (portal.side) {
             PortalSide.BOTH -> return true

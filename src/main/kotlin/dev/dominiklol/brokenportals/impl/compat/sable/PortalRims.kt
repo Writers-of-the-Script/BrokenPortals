@@ -65,6 +65,12 @@ object PortalRims {
 
         fun ensure(level: ServerLevel, portal: PortalControllerBlockEntity) {
             if (!PortalRapierNatives.isAvailable || portal.isRemoved || portal.isInfinite) return
+
+            if (!portal.hasOpenAperture) {
+                remove(level, portal.blockPos.asLong())
+                return
+            }
+
             val scene = PortalFusedStep.sceneHandle(level)
             if (scene == 0L) return
             hook()

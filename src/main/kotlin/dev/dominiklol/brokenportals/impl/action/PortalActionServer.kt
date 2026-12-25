@@ -4,6 +4,7 @@ import dev.dominiklol.brokenportals.api.surface.PortalApi
 import dev.dominiklol.brokenportals.impl.block.PortalActionBlockEntity
 import dev.dominiklol.brokenportals.impl.block.PortalControllerBlockEntity
 import dev.dominiklol.brokenportals.impl.client.gui.StatusLine
+import dev.dominiklol.brokenportals.impl.editor.PortalEditorServer
 import dev.dominiklol.brokenportals.impl.registry.BPPackets
 import net.minecraft.core.BlockPos
 import net.minecraft.core.registries.BuiltInRegistries
@@ -65,7 +66,7 @@ object PortalActionServer {
             ActionTarget(be.target != null, (be.target ?: be.blockPos).asLong(), (be.targetDim ?: home).location().toString()),
             ActionMove(
                 be.doRoll, be.roll, be.doRight, be.right, be.doUp, be.up, be.doFront, be.front, be.relative, be.partnerToo,
-                be.continuous, be.single,
+                be.continuous, be.single, be.doWidth, be.width, be.doHeight, be.height,
             ),
             ActionTiming(be.seconds, be.easeType, be.easeMode),
             ActionSound(be.sound != null, be.sound?.toString() ?: "", be.soundVolume.toDouble(), be.soundPitch.toDouble()),
@@ -178,6 +179,22 @@ object PortalActionServer {
         if (motionTarget != null) {
             val dest = level.server.getLevel(motionDim ?: level.dimension()) ?: return listOf(StatusLine.error("Unknown dimension"))
             if (!player.mayInteract(dest, motionTarget)) return listOf(StatusLine.error("Cannot edit motion target"))
+
+            if (c.move.doWidth || c.move.doHeight) {
+                val portal = if (dest.isLoaded(motionTarget)) dest.getBlockEntity(motionTarget) as? PortalControllerBlockEntity else null
+
+                if (portal != null) {
+                    be.sizeMotionProblem(portal)?.let { return listOf(StatusLine.error(it)) }
+
+                    if (c.move.partner) {
+                        val partner = portal.partner(level.server) ?: return listOf(StatusLine.error("Load the partner to resize both controllers"))
+                        be.sizeMotionProblem(partner)?.let { return listOf(StatusLine.error(it)) }
+
+                        if (!player.mayInteract(partner.level as ServerLevel, partner.blockPos))
+                            return listOf(StatusLine.error("Cannot resize the motion target’s partner"))
+                    }
+                }
+            }
         }
         if (!be.release(level)) {
             return listOf(StatusLine.error("Load the animated controller before editing this running action"))
@@ -216,6 +233,10 @@ object PortalActionServer {
         be.doRight = doRight; be.right = right.finite(0.0).coerceIn(-shiftMax, shiftMax)
         be.doUp = doUp; be.up = up.finite(0.0).coerceIn(-shiftMax, shiftMax)
         be.doFront = doFront; be.front = front.finite(0.0).coerceIn(-shiftMax, shiftMax)
+        val sizeMax = if (rate) PortalActionBlockEntity.MAX_SHIFT_RATE else PortalEditorServer.MAX_SIZE
+        val sizeMin = if (rate || relative) -sizeMax else 0.0
+        be.doWidth = c.move.doWidth; be.width = if (be.doWidth) c.move.width.finite(0.0).coerceIn(sizeMin, sizeMax) else 0.0
+        be.doHeight = c.move.doHeight; be.height = if (be.doHeight) c.move.height.finite(0.0).coerceIn(sizeMin, sizeMax) else 0.0
         be.relative = relative
         be.partnerToo = partner
         be.continuous = continuous
@@ -227,6 +248,8 @@ object PortalActionServer {
             c.loop.right.finite(0.0).coerceIn(-shift, shift),
             c.loop.up.finite(0.0).coerceIn(-shift, shift),
             c.loop.front.finite(0.0).coerceIn(-shift, shift),
+            if (be.doWidth && looping) c.loop.width.finite(0.0).coerceIn(sizeMin, sizeMax) else c.loop.width.finite(0.0).coerceIn(-PortalEditorServer.MAX_SIZE, PortalEditorServer.MAX_SIZE),
+            if (be.doHeight && looping) c.loop.height.finite(0.0).coerceIn(sizeMin, sizeMax) else c.loop.height.finite(0.0).coerceIn(-PortalEditorServer.MAX_SIZE, PortalEditorServer.MAX_SIZE),
         )
 
         be.seconds = c.timing.seconds.finite(1.0).coerceIn(0.0, PortalActionBlockEntity.MAX_SECONDS)
@@ -268,6 +291,8 @@ object PortalActionServer {
             if (be.doRight) add("right ${value(be.loop.right, be.right)}$unit")
             if (be.doUp) add("up ${value(be.loop.up, be.up)}$unit")
             if (be.doFront) add("front ${value(be.loop.front, be.front)}$unit")
+            if (be.doWidth) add("width ${value(be.loop.width, be.width)}$unit")
+            if (be.doHeight) add("height ${value(be.loop.height, be.height)}$unit")
         }
 
         if (parts.isEmpty()) {
@@ -319,6 +344,10 @@ object PortalActionServer {
                     if (mine > 0) out += StatusLine.info("This action is moving it right now")
                     if (others > 0) out += StatusLine.info("$others other action${if (others == 1) " is" else "s are"} moving it too; the moves add up")
                     if (PortalMotions.hasContribution(c, be.owner)) out += StatusLine.info("Reset undoes only this action's changes")
+                    if (be.hasSizeMotion) {
+                        be.sizeMotionProblem(c)?.let { out += StatusLine.warn(it) }
+                        out += StatusLine.info(if (be.partnerToo) "Both controllers resize" else "Only the target aperture resizes")
+                    }
                     if (be.partnerToo) {
                         out += if (c.partner(level.server) != null) StatusLine.info("Its partner moves the same way")
                         else StatusLine.warn("Partner too: the partner isn't loaded or linked back")

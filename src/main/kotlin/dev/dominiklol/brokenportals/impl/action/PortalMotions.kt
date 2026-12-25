@@ -4,6 +4,7 @@ import dev.dominiklol.brokenportals.api.PortalPlane
 import dev.dominiklol.brokenportals.api.client.ClientPortalRegistry
 import dev.dominiklol.brokenportals.impl.block.PortalControllerBlockEntity
 import dev.dominiklol.brokenportals.impl.block.PortalCrossings
+import dev.dominiklol.brokenportals.impl.editor.PortalEditorServer
 import net.minecraft.server.level.ServerLevel
 import net.minecraft.world.level.Level
 import net.minecraft.world.phys.Vec3
@@ -15,10 +16,10 @@ object PortalMotions {
 
     private data class ServerSweep(val tick: Long, val plane: PortalPlane, val movement: Vec3, val discontinuity: Int)
 
-    private val serverSweeps = WeakHashMap<PortalControllerBlockEntity, java.util.ArrayDeque<ServerSweep>>()
+    private val serverSweeps = WeakHashMap<PortalControllerBlockEntity, ArrayDeque<ServerSweep>>()
 
     @JvmRecord
-    data class Spec(
+    data class Spec @JvmOverloads constructor(
         val roll: Float?,
         val right: Double?,
         val up: Double?,
@@ -27,29 +28,52 @@ object PortalMotions {
         val durationTicks: Int,
         val easeType: Int,
         val easeMode: Int,
+        val width: Double? = null,
+        val height: Double? = null,
     )
 
     @JvmRecord
     data class PausedLoop(val tick: Int, val configKey: Int?)
 
-    class Contribution(var roll: Double = 0.0, var shift: Vec3 = Vec3.ZERO, var pausedLoop: PausedLoop? = null)
+    class Contribution(var roll: Double = 0.0, var shift: Vec3 = Vec3.ZERO, var pausedLoop: PausedLoop? = null, var size: Vec3 = Vec3.ZERO)
+
+    private fun currentSize(be: PortalControllerBlockEntity): Vec3? = be.effectiveSize
+
+    private fun clampSize(size: Vec3) = Vec3(
+        size.x.coerceIn(0.0, PortalEditorServer.MAX_SIZE),
+        size.y.coerceIn(0.0, PortalEditorServer.MAX_SIZE), 0.0,
+    )
 
     private fun refresh(be: PortalControllerBlockEntity, time: Double) {
         var roll = be.baseRoll
         var shift = be.baseShift
+        var size = be.baseSize
         for (m in be.layers) {
             if (m.wrappedSinceLastSample(time)) be.motionDiscontinuity++
             roll += m.rollAt(time)
             shift = shift.add(m.shiftAt(time))
+            if (m.resizes) size = size?.add(m.sizeAt(time))
         }
         be.roll = roll.toFloat()
         be.shift = PortalControllerBlockEntity.clampShift(shift)
+        if (size != null) {
+            val next = clampSize(size)
+            be.shape?.takeUnless { it.infinite }?.let { (val width, val height) ->
+                be.sizeOffset = Vec3(next.x - width, next.y - height, 0.0)
+            }
+            if (be.layers.none { it.resizes }) be.baseSize = null
+        }
     }
 
     private fun beginSession(be: PortalControllerBlockEntity) {
         if (be.layers.isNotEmpty()) return
         be.baseRoll = be.roll.toDouble()
         be.baseShift = be.shift
+        be.baseSize = null
+    }
+
+    private fun beginSize(be: PortalControllerBlockEntity) {
+        if (be.baseSize == null) be.baseSize = currentSize(be)
     }
 
     private fun bake(be: PortalControllerBlockEntity, m: PortalMotion, time: Double) {
@@ -61,6 +85,12 @@ object PortalMotions {
         val c = be.contributions.getOrPut(m.owner) { Contribution() }
         c.roll += roll
         c.shift = c.shift.add(be.baseShift.subtract(before))
+        val oldSize = be.baseSize
+        if (m.resizes && oldSize != null) {
+            val next = clampSize(oldSize.add(m.sizeAt(time)))
+            be.baseSize = next
+            c.size = c.size.add(next.subtract(oldSize))
+        }
     }
 
     private fun take(be: PortalControllerBlockEntity, owner: Long): PortalMotion? {
@@ -101,18 +131,26 @@ object PortalMotions {
             target.subtract(cur)
         }
 
-        if (abs(dRoll) < 1e-4 && dShift.lengthSqr() < 1e-10) {
+        val size = currentSize(be)
+        val dSize = if (size == null || (spec.width == null && spec.height == null)) Vec3.ZERO else {
+            val target = if (spec.relative) size.add(spec.width ?: 0.0, spec.height ?: 0.0, 0.0)
+                else Vec3(spec.width ?: size.x, spec.height ?: size.y, 0.0)
+            clampSize(target).subtract(size)
+        }
+        if (abs(dRoll) < 1e-4 && dShift.lengthSqr() < 1e-10 && dSize == Vec3.ZERO) {
             changed(be, wasAnimating)
             return
         }
 
-        val m = PortalMotion(owner, false, dRoll, dShift, level.gameTime, spec.durationTicks, spec.easeType, spec.easeMode)
+        if (dSize != Vec3.ZERO) beginSize(be)
+        val m = PortalMotion(owner, false, dRoll, dShift, level.gameTime, spec.durationTicks, spec.easeType, spec.easeMode, size = dSize)
         if (spec.durationTicks <= 0) bake(be, m, time) else be.layers += m
         refresh(be, time)
         changed(be, wasAnimating)
     }
 
     @JvmStatic
+    @JvmOverloads
     fun startContinuous(
         be: PortalControllerBlockEntity,
         owner: Long,
@@ -120,6 +158,8 @@ object PortalMotions {
         rightPerSecond: Double?,
         upPerSecond: Double?,
         frontPerSecond: Double?,
+        widthPerSecond: Double? = null,
+        heightPerSecond: Double? = null,
     ) {
         val level = be.level as? ServerLevel ?: return
         val time = level.gameTime.toDouble()
@@ -127,11 +167,14 @@ object PortalMotions {
         beginSession(be)
         take(be, owner)?.let { bake(be, it, time) }
         be.contributions[owner]?.pausedLoop = null
+        refresh(be, time)
+        if (widthPerSecond != null || heightPerSecond != null) beginSize(be)
         be.layers += PortalMotion(
             owner, true,
             (rollPerSecond ?: 0f).toDouble(),
             Vec3(rightPerSecond ?: 0.0, upPerSecond ?: 0.0, frontPerSecond ?: 0.0),
             level.gameTime, 0, 0, 0,
+            size = Vec3(widthPerSecond ?: 0.0, heightPerSecond ?: 0.0, 0.0),
         )
         refresh(be, time)
         changed(be, wasAnimating)
@@ -146,10 +189,19 @@ object PortalMotions {
         refresh(be, time)
 
         val previous = be.contributions[owner]
-        val configKey = 31 * end.hashCode() + start.hashCode()
+
+        val configKey = if (end.width == null && end.height == null) {
+
+            fun key(vararg values: Any?) = values.fold(0) { hash, value -> 31 * hash + value.hashCode() }
+
+            31 * key(end.roll, end.right, end.up, end.front, end.relative, end.durationTicks, end.easeType, end.easeMode) +
+                key(start.enabled, start.seconds, start.roll, start.right, start.up, start.front)
+        } else 31 * end.hashCode() + start.hashCode()
+
         val phase = previous?.pausedLoop
             ?.takeIf { it.configKey == null || it.configKey == configKey }
             ?.tick?.takeIf { it in 0 until end.durationTicks } ?: 0
+
         previous?.pausedLoop = null
 
         val current = be.shift
@@ -169,9 +221,24 @@ object PortalMotions {
         val initialRoll = if (end.roll != null) rollAnchor + start.roll else currentRoll
         val finalRoll = end.roll?.let { rollAnchor + it } ?: currentRoll
 
+        val availableSize = currentSize(be)
+        val currentSize = availableSize ?: Vec3.ZERO
+        val sizeAnchor = if (end.relative) currentSize.subtract(previous?.size ?: Vec3.ZERO) else Vec3.ZERO
+
+        fun sizeTarget(width: Double?, height: Double?): Vec3 {
+            if (availableSize == null || (end.width == null && end.height == null)) return currentSize
+            return clampSize(Vec3(width?.let { sizeAnchor.x + it } ?: currentSize.x,
+                height?.let { sizeAnchor.y + it } ?: currentSize.y, 0.0))
+        }
+
+        val initialSize = sizeTarget(start.width.takeIf { end.width != null }, start.height.takeIf { end.height != null })
+        val finalSize = sizeTarget(end.width, end.height)
+
+        if (end.width != null || end.height != null) beginSize(be)
         be.layers += PortalMotion(
             owner, true, finalRoll - initialRoll, destination.subtract(initial), level.gameTime - phase, end.durationTicks,
-            end.easeType, end.easeMode, PortalMotion.LoopStart(initialRoll - currentRoll, initial.subtract(current), configKey),
+            end.easeType, end.easeMode, PortalMotion.LoopStart(initialRoll - currentRoll, initial.subtract(current), configKey, initialSize.subtract(currentSize)),
+            finalSize.subtract(initialSize),
         )
 
         be.motionDiscontinuity++
@@ -201,7 +268,7 @@ object PortalMotions {
         stop(be, owner)
         val contribution = be.contributions[owner] ?: return
         val delta = contribution.shift.scale(-1.0)
-        start(be, owner, Spec(-contribution.roll.toFloat(), delta.x, delta.y, delta.z, true, ticks, ease, mode))
+        start(be, owner, Spec(-contribution.roll.toFloat(), delta.x, delta.y, delta.z, true, ticks, ease, mode, (-contribution.size.x).takeIf { it != 0.0 }, (-contribution.size.y).takeIf { it != 0.0 }))
     }
 
     @JvmStatic
@@ -216,6 +283,10 @@ object PortalMotions {
         if (c != null) {
             be.baseRoll -= c.roll
             be.baseShift = PortalControllerBlockEntity.clampShift(be.baseShift.subtract(c.shift))
+            if (c.size != Vec3.ZERO) {
+                beginSize(be)
+                be.baseSize = be.baseSize?.let { clampSize(it.subtract(c.size)) }
+            }
         }
         refresh(be, time)
         changed(be, wasAnimating)

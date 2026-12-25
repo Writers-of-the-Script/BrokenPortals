@@ -44,6 +44,12 @@ object SubLevelStraddle {
         CrossDimShipMirror.hook()
         PortalRims.ensure(level, entrance)
         (exit.level as? ServerLevel)?.let { PortalRims.ensure(it, exit) }
+
+        if (!entrance.hasOpenAperture) {
+            Impl.portalRemoved(level, entrance.blockPos.asLong())
+            return
+        }
+
         val exitLevel = exit.level as? ServerLevel ?: return
         Impl.tick(level, entrance, exitLevel, transform)
     }

@@ -10,6 +10,7 @@ import dev.dominiklol.brokenportals.impl.client.light.PortalLight
 import dev.dominiklol.brokenportals.impl.client.renderer.PortalRenderer
 import dev.dominiklol.brokenportals.impl.compat.sable.SubLevelStraddle
 import dev.dominiklol.brokenportals.impl.data.PortalSnap
+import dev.dominiklol.brokenportals.impl.phys.PortalCollision
 import dev.dominiklol.brokenportals.impl.phys.PortalFling
 import dev.dominiklol.brokenportals.impl.registry.BPBlocks
 import dev.dominiklol.brokenportals.impl.registry.BPPackets
@@ -90,7 +91,6 @@ class PortalControllerBlockEntity(type: BlockEntityType<*>, pos: BlockPos, state
             if (level?.isClientSide == true) PortalRenderer.controllerChanged(this)
         }
 
-    var inside: MutableList<UUID> = mutableListOf()
     internal var afterRenderWrite: UUID? = null
 
     var noRender: Boolean = false
@@ -124,11 +124,16 @@ class PortalControllerBlockEntity(type: BlockEntityType<*>, pos: BlockPos, state
 
     var passThrough: Boolean = false
 
+    var thicknessBox: PortalThicknessBox? = null
+
+    val collisionBox: AABB
+        get() = thicknessBox?.worldBox(orientation, portalPlane.center) ?: portalBox
+
     var gunColor: Int = -1
 
     val isGunPortal: Boolean get() = gunColor >= 0
 
-    val shouldRender: Boolean get() = !noRender && !exitOnly
+    val shouldRender: Boolean get() = !noRender && !exitOnly && hasOpenAperture
 
     var shape: PortalShape? = null
         set(value) {
@@ -167,12 +172,54 @@ class PortalControllerBlockEntity(type: BlockEntityType<*>, pos: BlockPos, state
     }
 
     fun acceptsFrom(p: Vec3, tolerance: Double = 0.0): Boolean {
+        if (!hasOpenAperture) return false
         if (side == PortalSide.BOTH) return true
         val d = portalPlane.signedDistance(p) * planeForward.axisDirection.step
         return if (side == PortalSide.FRONT) d > -tolerance else d < tolerance
     }
 
-    val localAabb: AABB get() = shape?.localBox(orientation) ?: bb.aabb
+    internal var sizeOffset: Vec3 = Vec3.ZERO
+        set(value) {
+            if (field == value) return
+            field = value
+            level?.let(PortalCollision::invalidateGeometry)
+            if (!animating && level?.isClientSide == false) PortalCrossings.invalidate()
+            if (level?.isClientSide == true) PortalRenderer.controllerChanged(this)
+        }
+
+    internal val effectiveSize: Vec3?
+        get() = shape?.takeUnless { it.infinite }?.let { (val width, val height) ->
+            Vec3((width + sizeOffset.x).coerceAtLeast(0.0),
+                (height + sizeOffset.y).coerceAtLeast(0.0), 0.0)
+        }
+
+    internal val hasOpenAperture: Boolean
+        get() = shape?.let { (val width, val height, val infinite) ->
+            infinite || (width + sizeOffset.x > 0.0 && height + sizeOffset.y > 0.0)
+        } ?: true
+
+    private fun effectiveLocalBox(o: PortalOrientation): AABB {
+        val configured = shape ?: return bb.aabb
+        if (configured.infinite || sizeOffset == Vec3.ZERO) return configured.localBox(o)
+        val size = effectiveSize ?: return configured.localBox(o)
+        return configured.localBox(o, size.x, size.y)
+    }
+
+    val localAabb: AABB get() = effectiveLocalBox(orientation)
+
+    internal val nominalLocalBox: AABB get() = shape?.localBox(orientation) ?: bb.aabb
+
+    internal fun nominalAperturesMatch(other: PortalControllerBlockEntity): Boolean =
+        PortalTransform.sameApertureSize(
+            nominalLocalBox, orientation, portalAxis,
+            other.nominalLocalBox, other.orientation, other.portalAxis,
+        )
+
+    internal fun hasIndependentSize(other: PortalControllerBlockEntity): Boolean =
+        (sizeOffset != Vec3.ZERO || other.sizeOffset != Vec3.ZERO) && nominalAperturesMatch(other) &&
+            !PortalTransform.sameApertureSize(
+                portalBox, orientation, portalAxis, other.portalBox, other.orientation, other.portalAxis,
+            )
 
     var shift: Vec3 = Vec3.ZERO
         set(value) {
@@ -186,6 +233,7 @@ class PortalControllerBlockEntity(type: BlockEntityType<*>, pos: BlockPos, state
     internal var motionDiscontinuity = 0
     internal var baseRoll: Double = 0.0
     internal var baseShift: Vec3 = Vec3.ZERO
+    internal var baseSize: Vec3? = null
     internal val contributions = HashMap<Long, PortalMotions.Contribution>()
 
     val animating: Boolean get() = layers.isNotEmpty()
@@ -193,9 +241,12 @@ class PortalControllerBlockEntity(type: BlockEntityType<*>, pos: BlockPos, state
     val boxSize: BlockPos get() = bb.a.subtract(bb.b)
 
     val sizeDescription: String
-        get() = shape?.let { (val width, val height, val thickness, val infinite) ->
+        get() = shape?.let { (val thickness, val infinite) ->
             if (infinite) "infinite x %.2f".format(thickness)
-            else "%.2f x %.2f x %.2f (fixed)".format(width, height, thickness)
+            else {
+                val size = effectiveSize!!
+                "%.2f x %.2f x %.2f (fixed)".format(size.x, size.y, thickness)
+            }
         } ?: boxSize.toShortString()
 
     var planeOffset: Double = 0.0
@@ -210,6 +261,7 @@ class PortalControllerBlockEntity(type: BlockEntityType<*>, pos: BlockPos, state
     private data class Geometry(
         val state: BlockState,
         val shape: PortalShape?,
+        val sizeOffset: Vec3,
         val a: BlockPos,
         val b: BlockPos,
         val shift: Vec3,
@@ -232,14 +284,14 @@ class PortalControllerBlockEntity(type: BlockEntityType<*>, pos: BlockPos, state
          * needs to be full identity comparison, otherwise cache doesn't invalidate on portal controller edit
          */
         geometry?.let { g ->
-            if (g.state === state && g.shape == shape &&
+            if (g.state === state && g.shape == shape && g.sizeOffset == sizeOffset &&
                 g.a == bb.a && g.b == bb.b &&
                 g.shift == s && g.planeOffset == planeOffset
             ) return g
         }
 
         val o = PortalOrientation.of(state)
-        var box = (shape?.localBox(o) ?: bb.aabb).move(blockPos)
+        var box = effectiveLocalBox(o).move(blockPos)
         if (s != Vec3.ZERO) box = box.move(worldShift(o, s))
 
         val axis = if (shape != null) o.front.axis else thinnestAxis(box, o.front.axis)
@@ -249,7 +301,7 @@ class PortalControllerBlockEntity(type: BlockEntityType<*>, pos: BlockPos, state
         else box.move(forward.stepX * planeOffset, forward.stepY * planeOffset, forward.stepZ * planeOffset)
 
         return Geometry(
-            state, shape, bb.a, bb.b, s, planeOffset, o, box, axis, forward, portalBox, PortalPlane(portalBox, axis)
+            state, shape, sizeOffset, bb.a, bb.b, s, planeOffset, o, box, axis, forward, portalBox, PortalPlane(portalBox, axis)
         ).also { geometry = it }
     }
 
@@ -307,6 +359,7 @@ class PortalControllerBlockEntity(type: BlockEntityType<*>, pos: BlockPos, state
         }
         val t = PortalTransform.between(
             g.portalBox, g.orientation, roll, og.portalBox, og.orientation, other.roll, g.axis, og.axis,
+            allowUnequalApertures = hasIndependentSize(other),
         )
         val result = t?.takeIf {
             it.direction(Direction.fromAxisAndDirection(g.axis, Direction.AxisDirection.POSITIVE)).axis == og.axis
@@ -373,7 +426,7 @@ class PortalControllerBlockEntity(type: BlockEntityType<*>, pos: BlockPos, state
         (val pos, val yaw, val pitch, val motion) = if (entity is Projectile) {
             mapped.copy(pos = transform.point(entity.position()), motion = mapped.motion)
         } else {
-            val spot = PortalTeleport.findExitPlacement(dest, entity, mapped.pos, exit, side) ?: return false
+            val spot = PortalTeleport.findExitPlacement(dest, entity, mapped.pos, exit, side, allowOutsideAperture = hasIndependentSize(linked)) ?: return false
             mapped.copy(pos = spot, motion = PortalFling.exitVelocity(mapped.motion, exit, side))
         }
 
@@ -535,6 +588,7 @@ class PortalControllerBlockEntity(type: BlockEntityType<*>, pos: BlockPos, state
         if (gunColor >= 0) tag.putByte("gun", gunColor.toByte())
 
         if (passThrough) tag.putBoolean("passThrough", true)
+        thicknessBox?.let { tag.put("thicknessBox", it.save()) }
 
         if (roll != 0f) tag.putFloat("roll", roll)
 
@@ -547,10 +601,19 @@ class PortalControllerBlockEntity(type: BlockEntityType<*>, pos: BlockPos, state
             tag.putDouble("shiftFront", shift.z)
         }
 
+        if (sizeOffset != Vec3.ZERO) {
+            tag.putDouble("sizeWidth", sizeOffset.x)
+            tag.putDouble("sizeHeight", sizeOffset.y)
+        }
+
         if (interpolateGeometry) tag.putBoolean("interpolateGeometry", true)
 
         if (layers.isNotEmpty()) {
             tag.putDouble("baseRoll", baseRoll)
+            baseSize?.let {
+                tag.putDouble("baseWidth", it.x)
+                tag.putDouble("baseHeight", it.y)
+            }
             tag.putDouble("baseR", baseShift.x); tag.putDouble("baseU", baseShift.y); tag.putDouble("baseF", baseShift.z)
             tag.put("layers", ListTag().apply { layers.forEach { add(it.save()) } })
         }
@@ -559,6 +622,7 @@ class PortalControllerBlockEntity(type: BlockEntityType<*>, pos: BlockPos, state
                 for ([owner, c] in contributions) add(CompoundTag().apply {
                     putLong("owner", owner); putDouble("roll", c.roll)
                     putDouble("r", c.shift.x); putDouble("u", c.shift.y); putDouble("f", c.shift.z)
+                    putDouble("width", c.size.x); putDouble("height", c.size.y)
                     c.pausedLoop?.let { (val tick, val configKey) ->
                         putInt("pausedLoopTick", tick)
                         configKey?.let { key -> putInt("pausedLoopKey", key) }
@@ -603,6 +667,8 @@ class PortalControllerBlockEntity(type: BlockEntityType<*>, pos: BlockPos, state
         gunColor = if (tag.contains("gun")) tag.getByte("gun").toInt() else -1
 
         passThrough = tag.getBoolean("passThrough")
+        thicknessBox = if (tag.contains("thicknessBox", Tag.TAG_COMPOUND.toInt()))
+            PortalThicknessBox.load(tag.getCompound("thicknessBox")) else null
 
         roll = tag.getFloat("roll")
 
@@ -621,6 +687,10 @@ class PortalControllerBlockEntity(type: BlockEntityType<*>, pos: BlockPos, state
         baseRoll = if (tag.contains("baseRoll")) tag.getDouble("baseRoll") else roll.toDouble()
         baseShift = if (tag.contains("baseR")) Vec3(tag.getDouble("baseR"), tag.getDouble("baseU"), tag.getDouble("baseF")) else shift
 
+        sizeOffset = Vec3(tag.getDouble("sizeWidth"), tag.getDouble("sizeHeight"), 0.0)
+        baseSize = if (layers.any { it.resizes } && tag.contains("baseWidth"))
+            Vec3(tag.getDouble("baseWidth"), tag.getDouble("baseHeight"), 0.0) else null
+
         interpolateGeometry = tag.getBoolean("interpolateGeometry")
 
         contributions.clear()
@@ -631,6 +701,7 @@ class PortalControllerBlockEntity(type: BlockEntityType<*>, pos: BlockPos, state
                     c.getDouble("roll"), Vec3(c.getDouble("r"), c.getDouble("u"), c.getDouble("f")),
                     if (c.contains("pausedLoopTick")) PortalMotions.PausedLoop(c.getInt("pausedLoopTick"),
                         if (c.contains("pausedLoopKey")) c.getInt("pausedLoopKey") else null) else null,
+                    Vec3(c.getDouble("width"), c.getDouble("height"), 0.0),
                 )
             }
         }

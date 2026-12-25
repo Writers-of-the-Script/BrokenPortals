@@ -1,6 +1,7 @@
 plugins {
     id("tbs-publish")
     id("tbs-minecraft")
+    kotlin("kapt")
 }
 
 base.archivesName = "brokenportals-common"

@@ -2,7 +2,6 @@ package dev.dominiklol.brokenportals.impl.editor
 
 import dev.dominiklol.brokenportals.api.PortalShape
 import dev.dominiklol.brokenportals.api.PortalSide
-import dev.dominiklol.brokenportals.api.PortalTransform
 import dev.dominiklol.brokenportals.api.surface.PortalApi
 import dev.dominiklol.brokenportals.impl.block.PortalControllerBlock
 import dev.dominiklol.brokenportals.impl.block.PortalControllerBlockEntity
@@ -137,7 +136,11 @@ object PortalEditorServer {
 
         val flags = EditorFlags(be.exitOnly, be.noRender, false, be.side.ordinal, be.passThrough, be.roll,
             be.noSelfRender, be.interpolateGeometry, be.mirror, be.mobVision)
-        return PortalEditorConfig(shape, facing, link, flags, be.portalName)
+        val thickness = be.thicknessBox?.let { (val width, val height, val depth, val offsetRight, val offsetUp, val offsetFront) ->
+            EditorThicknessBox(true, width, height, depth, offsetRight, offsetUp, offsetFront)
+        } ?: EditorThicknessBox(false, shape.width, shape.height, shape.thickness)
+
+        return PortalEditorConfig(shape, facing, link, flags, be.portalName, thickness)
     }
 
     private fun apply(player: ServerPlayer, be: PortalControllerBlockEntity, c: PortalEditorConfig): List<StatusLine> {
@@ -151,6 +154,12 @@ object PortalEditorServer {
         val top = Direction.from3DDataValue(c.facing.top)
         if (front.axis == top.axis) return listOf(StatusLine.error("Front and top can't be on the same axis"))
 
+        val thickness = if (c.thicknessBox.enabled) {
+            0.0
+        } else {
+            c.shape.thickness.finite(1.0).coerceIn(0.0, MAX_THICKNESS)
+        }
+
         val shape: PortalShape? = when (c.shape.mode) {
             EditorShapeMode.FIXED -> PortalShape(
                 width = c.shape.width.finite(1.0).coerceIn(MIN_SIZE, MAX_SIZE),
@@ -158,12 +167,14 @@ object PortalEditorServer {
                 offsetRight = c.shape.offsetRight.finite(0.0).coerceIn(-MAX_OFFSET, MAX_OFFSET),
                 offsetUp = c.shape.offsetUp.finite(0.0).coerceIn(-MAX_OFFSET, MAX_OFFSET),
                 offsetFront = c.shape.offsetFront.finite(0.0).coerceIn(-MAX_OFFSET, MAX_OFFSET),
-                thickness = c.shape.thickness.finite(1.0).coerceIn(0.0, MAX_THICKNESS),
+                thickness = thickness,
             )
+
             EditorShapeMode.INFINITE -> PortalShape.infinite(
                 offsetFront = c.shape.offsetFront.finite(0.0).coerceIn(-MAX_OFFSET, MAX_OFFSET),
-                thickness = c.shape.thickness.finite(1.0).coerceIn(0.0, MAX_THICKNESS),
+                thickness = thickness,
             )
+
             else -> null
         }
 
@@ -209,6 +220,7 @@ object PortalEditorServer {
         be.noRender = c.flags.noRender
         be.side = PortalSide.entries.getOrElse(c.flags.side) { PortalSide.BOTH }
         be.passThrough = c.flags.passThrough
+        be.thicknessBox = c.thicknessBox.box()
         be.noSelfRender = c.flags.noSelfRender
         be.mobVision = c.flags.mobVision
         be.interpolateGeometry = c.flags.interpolateGeometry
@@ -387,14 +399,14 @@ object PortalEditorServer {
         val r = ob.matrix.mul(oa.matrix.transpose())
         if (r.determinant != 1) return "The facings can't be rotated onto each other"
 
-        val boxA = a.portalBox
-        val boxB = b.portalBox
+        val boxA = a.nominalLocalBox
+        val boxB = b.nominalLocalBox
         val mapped = r.transform(Vec3(boxA.xsize, boxA.ysize, boxA.zsize))
         val normal = r.transform(Direction.fromAxisAndDirection(a.portalAxis, Direction.AxisDirection.POSITIVE))
         if (normal.axis != b.portalAxis) {
             return "The planes don't line up: this plane maps to the ${normal.axis} axis, the partner's is ${b.portalAxis}"
         }
-        if (!PortalTransform.sameApertureSize(boxA, oa, a.portalAxis, boxB, ob, b.portalAxis)) {
+        if (!a.nominalAperturesMatch(b)) {
             val axes = Direction.Axis.entries.filter { it != b.portalAxis }
             fun aperture(size: (Direction.Axis) -> Double) = axes.joinToString(" × ") {
                 val value = size(it)

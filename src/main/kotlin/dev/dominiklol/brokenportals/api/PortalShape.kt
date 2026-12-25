@@ -27,7 +27,9 @@ data class PortalShape(
         return infinite || (abs(width - other.width) < 1e-6 && abs(height - other.height) < 1e-6)
     }
 
-    fun localBox(orientation: PortalOrientation): AABB {
+    fun localBox(orientation: PortalOrientation): AABB = localBox(orientation, width, height)
+
+    internal fun localBox(orientation: PortalOrientation, width: Double, height: Double): AABB {
         val m = orientation.matrix
         val center = Vec3(0.5, 0.5, 0.5).add(m.transform(Vec3(offsetRight, offsetUp, offsetFront)))
 

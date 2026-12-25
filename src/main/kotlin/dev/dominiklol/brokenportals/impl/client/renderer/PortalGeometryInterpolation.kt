@@ -123,22 +123,35 @@ object PortalGeometryInterpolation {
 
     internal fun pairField(entry: PortalControllerBlockEntity, exit: PortalControllerBlockEntity, transform: PortalTransform): Twist? {
         if (entry.linkMode != PortalLinkMode.PAIR || exit.linkMode != PortalLinkMode.PAIR) return null
+
+        if (!entry.hasOpenAperture || !exit.hasOpenAperture) return null
+
         if ((!entry.interpolateGeometry && !exit.interpolateGeometry) || entry.isInfinite || exit.isInfinite) return null
+
         fields[entry]?.takeIf { same(it.partner, exit) }?.let { return fields[exit]?.field }
+
         val entryDim = entry.level?.dimension()?.location()?.toString() ?: return null
+
         val exitDim = exit.level?.dimension()?.location()?.toString() ?: return null
+
         val forward = entryDim < exitDim || (entryDim == exitDim && entry.blockPos.asLong() < exit.blockPos.asLong())
+
         val pair = (if (forward) createPair(entry.portalPlane, exit.portalPlane, transform)
+
         else exit.transformTo(entry)?.let { createPair(exit.portalPlane, entry.portalPlane, it) }
             ?.let { (val entry1 = entry, val exit1 = exit) -> PairTwist(exit1, entry1) })
             ?.takeIf { (val entry1 = entry, val exit1 = exit) -> clearZone(entry, entry1) && clearZone(exit, exit1) }
+
         if (pair == null) debugOutput("pair-rejected") { "pair outside supported angle/radius or near another portal" }
+
         fields[entry] = CachedPair(exit, pair?.entry)
         fields[exit] = CachedPair(entry, pair?.exit)
+
         if (pair != null) {
             entry.level?.let { byLevel.getOrPut(it) { ArrayList() }.add(pair.entry) }
             exit.level?.let { byLevel.getOrPut(it) { ArrayList() }.add(pair.exit) }
         }
+
         return pair?.exit
     }
 

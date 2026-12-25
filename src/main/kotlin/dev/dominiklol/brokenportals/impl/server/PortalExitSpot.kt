@@ -34,8 +34,8 @@ object PortalExitSpot {
 
     internal fun findNearMapped(
         level: Level, entity: Entity, preferred: Vec3, fitted: Vec3,
-        exit: PortalPlane, side: Int, requireLoaded: Boolean,
-    ): Vec3? = search(level, entity, preferred, fitted, exit, side, requireLoaded)
+        exit: PortalPlane, side: Int, requireLoaded: Boolean, allowOutsideAperture: Boolean = false,
+    ): Vec3? = search(level, entity, preferred, fitted, exit, side, requireLoaded, allowOutsideAperture)
 
     @JvmStatic
     @JvmOverloads
@@ -44,9 +44,9 @@ object PortalExitSpot {
 
     private fun search(
         level: Level, entity: Entity, preferred: Vec3, fitted: Vec3?,
-        exit: PortalPlane, side: Int, requireLoaded: Boolean,
+        exit: PortalPlane, side: Int, requireLoaded: Boolean, allowOutsideAperture: Boolean = false,
     ): Vec3? {
-        fun valid(p: Vec3) = fits(level, entity, p, exit, side, requireLoaded)
+        fun valid(p: Vec3) = fits(level, entity, p, exit, side, requireLoaded, allowOutsideAperture)
 
         if (valid(preferred)) return preferred
 
@@ -121,10 +121,10 @@ object PortalExitSpot {
         return if (abs(d) < 1.0e-6) motionSide else sign(d).toInt()
     }
 
-    private fun fits(level: Level, entity: Entity, feet: Vec3, exit: PortalPlane, side: Int, requireLoaded: Boolean): Boolean {
+    private fun fits(level: Level, entity: Entity, feet: Vec3, exit: PortalPlane, side: Int, requireLoaded: Boolean, allowOutsideAperture: Boolean): Boolean {
         val eye = Vec3(feet.x, feet.y + entity.eyeHeight, feet.z)
         if (side != 0 && exit.signedDistance(eye) * side < 0.0) return false
-        if (!exit.containsLaterally(eye, LATERAL_MARGIN)) return false
+        if (!allowOutsideAperture && !exit.containsLaterally(eye, LATERAL_MARGIN)) return false
         val box = entity.getDimensions(entity.pose).makeBoundingBox(feet)
         if (requireLoaded) {
             val minX = SectionPos.blockToSectionCoord(box.minX)

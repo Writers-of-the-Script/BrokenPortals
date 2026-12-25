@@ -115,7 +115,7 @@ object PortalCamera {
 
         for (a in nearby) {
             if (a === exit?.portal) continue
-            if (a.noRender) continue
+            if (a.noRender || !a.hasOpenAperture) continue
             val key = a.blockPos.asLong()
             val plane = a.portalPlane
             if (!plane.containsLaterally(pos)) continue
@@ -239,7 +239,7 @@ object PortalCamera {
         if (reduceBobNearPortals) {
             var nearestSqr = BOB_FULL_DISTANCE * BOB_FULL_DISTANCE
             for (a in nearby) {
-                if (a.noRender) continue
+                if (a.noRender || !a.hasOpenAperture) continue
                 val d = a.portalPlane.box.distanceToSqr(eye)
                 if (d < nearestSqr) nearestSqr = d
             }

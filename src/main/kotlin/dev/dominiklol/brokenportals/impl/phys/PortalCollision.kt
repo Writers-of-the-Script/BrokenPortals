@@ -45,6 +45,7 @@ object PortalCollision {
         val portal: PortalControllerBlockEntity,
         val box: AABB,
         val region: AABB,
+        val customCut: AABB?,
         val axis: Direction.Axis,
         val plane: Double,
         val forward: Int,
@@ -168,6 +169,10 @@ object PortalCollision {
     private val clientCache = WeakHashMap<Level, Cached>()
     private val serverCache = WeakHashMap<Level, Cached>()
 
+    internal fun invalidateGeometry(level: Level) {
+        (if (level.isClientSide) clientCache else serverCache).remove(level)
+    }
+
     private fun localOpenings(level: Level): List<Opening> = cached(level).localCuts
 
     private fun cached(level: Level): Cached {
@@ -186,7 +191,7 @@ object PortalCollision {
 
         var out: MutableList<Opening>? = null
         for (be in portals) {
-            if (be.isRemoved || (be.linkedPos == null && be.linkMode != PortalLinkMode.MASTER) || be.exitOnly) continue
+            if (be.isRemoved || (be.linkedPos == null && be.linkMode != PortalLinkMode.MASTER) || be.exitOnly || !be.hasOpenAperture) continue
             val box = be.portalBox
             val axis = be.portalAxis
             val region = box.inflate(
@@ -195,7 +200,10 @@ object PortalCollision {
                 if (axis == Direction.Axis.Z) REACH else 0.0,
             )
             if (out == null) out = ArrayList(2)
-            out += Opening(be, box, region, axis, box.center.get(axis), be.planeForward.axisDirection.step, be.side)
+
+            val custom = be.thicknessBox?.let { be.collisionBox }
+            
+            out += Opening(be, box, region, custom, axis, box.center.get(axis), be.planeForward.axisDirection.step, be.side)
         }
         return out ?: emptyList()
     }
@@ -394,11 +402,12 @@ object PortalCollision {
         val m = Motion.of(entity, query)
         var result = shape
         for (o in openings) {
-            if (!o.behindPlane(pos)) continue
+            if (o.customCut == null && !o.behindPlane(pos)) continue
             if (!inOpening(o, m) || !o.routedFor(entity)) continue
+            if (o.customCut != null && !entity.noPhysics && entity is Player && o.entrySide(entity) == 0) continue
 
             val entry = if (entity is Player && !entity.noPhysics) o.entrySide(entity) else 0
-            val cut = if (entry != 0) {
+            val cut = o.customCut ?: if (entry != 0) {
                 o.extendAlongAxis(o.box, -entry * MAX_EXTRA_DEPTH)
             } else {
                 val depth = (m.path.max(o.axis) - m.path.min(o.axis)) -
@@ -412,16 +421,18 @@ object PortalCollision {
     }
 
     private fun exitShape(p: Probe, entity: Entity, pos: BlockPos, shape: VoxelShape, query: AABB): VoxelShape {
-        if (p.side == 0 || !query.intersects(p.exit.box)) return shape
+        if (p.side == 0) return shape
         val opening = localOpenings(p.level).firstOrNull {
             it.axis == p.exit.axis && it.box == p.exit.box && it.routedFor(entity)
         } ?: return shape
 
-        val box = opening.box
+        val box = opening.customCut ?: opening.box
+        if (!query.intersects(box)) return shape
         val axis = opening.axis
         val center = opening.plane
-        val min = if (p.side < 0) center else box.min(axis)
-        val max = if (p.side > 0) center else box.max(axis)
+        val min = if (p.side < 0) maxOf(center, box.min(axis)) else box.min(axis)
+        val max = if (p.side > 0) minOf(center, box.max(axis)) else box.max(axis)
+        if (max <= min) return shape
 
         val cut = when (axis) {
             Direction.Axis.X -> AABB(min, box.minY, box.minZ, max, box.maxY, box.maxZ)
@@ -441,7 +452,7 @@ object PortalCollision {
         var result = shape
 
         for (o in openings) {
-            if (!o.behindPlane(pos)) continue
+            if (o.customCut == null && !o.behindPlane(pos)) continue
             val cut = rayCut(o, from, to) ?: continue
             if (!o.routedFor(entity)) continue
             result = subtract(result, cut, pos)
@@ -452,7 +463,11 @@ object PortalCollision {
     }
 
     private fun rayCut(o: Opening, from: Vec3, to: Vec3): AABB? {
-        if (!AABB(from, to).intersects(o.region)) return null
+        val rayBox = AABB(from, to)
+
+        if (o.customCut != null) {
+            if (!rayBox.inflate(RAY_EPS).intersects(o.customCut)) return null
+        } else if (!rayBox.intersects(o.region)) return null
 
         val a = (from.get(o.axis) - o.plane) * o.forward
         val b = (to.get(o.axis) - o.plane) * o.forward
@@ -469,13 +484,14 @@ object PortalCollision {
         val hit = from.add(to.subtract(from).scale(t))
         if (!laterallyInside(o, hit, 0.0)) return null
 
+        o.customCut?.let { return it }
         val depth = (max(0.0, -sb) + RAY_SLACK).coerceAtMost(MAX_EXTRA_DEPTH)
         val halfThickness = (o.box.max(o.axis) - o.box.min(o.axis)) / 2.0
         return o.extendAlongAxis(o.box, -s * o.forward * (depth - halfThickness).coerceAtLeast(0.0))
     }
 
     internal fun apertureShape(portal: PortalControllerBlockEntity, pos: BlockPos, shape: VoxelShape): VoxelShape {
-        return if (!shape.isEmpty && portal.passThrough && !portal.exitOnly) subtract(shape, portal.portalBox, pos) else shape
+        return if (!shape.isEmpty && portal.passThrough && !portal.exitOnly && portal.hasOpenAperture) subtract(shape, portal.collisionBox, pos) else shape
     }
 
     private fun subtract(shape: VoxelShape, cut: AABB, pos: BlockPos): VoxelShape {
@@ -495,24 +511,42 @@ object PortalCollision {
     @JvmStatic
     fun recoveryEye(entity: Entity, history: Collection<Vec3>): Vec3? {
         val openings = localOpenings(entity.level())
+
         if (openings.isEmpty()) return null
         if (entity.level().noCollision(entity, entity.boundingBox.deflate(1.0e-3))) return null
+
         val eye = entity.eyePosition
+
         for (o in openings) {
             if (o.side == PortalSide.BOTH) continue
             if (!laterallyInside(o, eye) || !o.routedFor(entity)) continue
             val d = o.openSide(eye.get(o.axis))
-            if (d > -STUCK_DEPTH || d < -(o.box.max(o.axis) - o.box.min(o.axis)) / 2.0 - MAX_EXTRA_DEPTH) continue
+
+            val depth = o.customCut?.let {
+                val far = if (o.side == PortalSide.FRONT) -o.forward else o.forward
+                (if (far > 0) it.max(o.axis) - o.plane else o.plane - it.min(o.axis)).coerceAtLeast(0.0)
+            } ?: ((o.box.max(o.axis) - o.box.min(o.axis)) / 2.0 + MAX_EXTRA_DEPTH)
+
+            if (d > -STUCK_DEPTH || d < -depth) continue
+
             return history.lastOrNull { o.accepts(it.get(o.axis)) && o.openSide(it.get(o.axis)) > 0.0 } ?: continue
         }
         return null
     }
 
     private fun inOpening(o: Opening, m: Motion): Boolean {
-        if (!m.path.intersects(o.region)) return false
+        if (!m.path.intersects(o.customCut ?: o.region)) return false
+        if (o.customCut != null) {
+
+            val eye = m.eyes.first()
+
+            return laterallyInside(o, eye, 0.0) && o.accepts(eye.get(o.axis))
+        }
+
         if (!laterallyInside(o, m.own.center) && !laterallyInside(o, m.old.center) && !laterallyInside(o, m.path.center)) {
             return false
         }
+
         return m.eyes.any { o.accepts(it.get(o.axis)) }
     }
 

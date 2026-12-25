@@ -334,6 +334,7 @@ object PortalTeleport {
     internal fun findExitPlacement(
         level: Level, entity: Entity, mapped: Vec3, exit: PortalPlane, side: Int,
         requireLoaded: Boolean = false,
+        allowOutsideAperture: Boolean = false,
     ): Vec3? {
         val eye = mapped.add(0.0, entity.eyeHeight.toDouble(), 0.0)
         val clearance = if (side == 0) Vec3.ZERO else {
@@ -341,8 +342,9 @@ object PortalTeleport {
             exit.normal.scale(side * push)
         }
         val preferred = mapped.add(clearance)
-        val fitted = preferred.add(fitIntoOpening(preferred, entity.bbWidth.toDouble(), entity.bbHeight.toDouble(), exit))
-        return PortalExitSpot.findNearMapped(level, entity, preferred, fitted, exit, side, requireLoaded)
+        val fitted = if (allowOutsideAperture) preferred else
+            preferred.add(fitIntoOpening(preferred, entity.bbWidth.toDouble(), entity.bbHeight.toDouble(), exit))
+        return PortalExitSpot.findNearMapped(level, entity, preferred, fitted, exit, side, requireLoaded, allowOutsideAperture)
     }
 
     private fun mappedFeet(
@@ -387,7 +389,8 @@ object PortalTeleport {
         val travel = transform.vector(a.portalPlane.normal.scale(-entrySide))
         val side = PortalExitSpot.sideFor(a, b, transform, PortalExitSpot.sideOf(exit, mappedEye, travel))
         val preferred = mappedFeet(level, player, a, b, transform, from, eye)
-        val spot = findExitPlacement(level, player, preferred, exit, side, requireLoaded = level !== player.level())
+        val spot = findExitPlacement(level, player, preferred, exit, side, requireLoaded = level !== player.level(),
+            allowOutsideAperture = a.hasIndependentSize(b))
             ?: return null
 
         return ClientExit(preferred, spot, side, limitVertical = hasVerticalRoll(transform))
@@ -535,6 +538,7 @@ object PortalTeleport {
         if (!level.isLoaded(request)) return reject(player, request, "not loaded")
         val a = level.getBlockEntity(request) as? PortalControllerBlockEntity ?: return reject(player, request, "no controller")
         if (a.exitOnly) return reject(player, request, "exit only")
+        if (!a.hasOpenAperture) return reject(player, request, "opening is closed")
         val [b, transform] = serverPair(a, player) ?: return reject(player, request, "no pair")
 
         val plane = a.portalPlane
@@ -587,7 +591,7 @@ object PortalTeleport {
         val through = transform.vector(plane.normal.scale(-entrySide))
         val side = PortalExitSpot.sideFor(a, b, transform, PortalExitSpot.sideOf(exit, transform.point(eye), through))
         val preferred = mappedFeet(dest, player, a, b, transform, move?.from ?: eye.subtract(travel), eye)
-        val pos = findExitPlacement(dest, player, preferred, exit, side)
+        val pos = findExitPlacement(dest, player, preferred, exit, side, allowOutsideAperture = a.hasIndependentSize(b))
             ?: return rejectAtPlane(player, a, entrySide.toInt(), retryable = true)
 
         val motion = if (side != 0) PortalFling.exitVelocity(r.motion, exit.normal.scale(side.toDouble())) else r.motion

@@ -10,6 +10,7 @@ data class PortalEditorConfig(
     val link: EditorLink,
     val flags: EditorFlags,
     val name: String = "",
+    val thicknessBox: EditorThicknessBox = EditorThicknessBox(),
 ) {
     companion object {
         val ENDEC: StructEndec<PortalEditorConfig> = StructEndecBuilder.of(
@@ -18,6 +19,7 @@ data class PortalEditorConfig(
             EditorLink.ENDEC.fieldOf("link", PortalEditorConfig::link),
             EditorFlags.ENDEC.fieldOf("flags", PortalEditorConfig::flags),
             Endec.STRING.fieldOf("name", PortalEditorConfig::name),
+            EditorThicknessBox.ENDEC.fieldOf("thicknessBox", PortalEditorConfig::thicknessBox),
             ::PortalEditorConfig
         )
     }

@@ -213,6 +213,11 @@ class PortalControllerBER : BlockEntityRenderer<PortalControllerBlockEntity> {
         val planeBox = visible(plane.box, be.blockPos, be).move(origin.reverse())
         val quad = visible(plane.quadBox, be.blockPos, be).move(origin.reverse())
         LevelRenderer.renderLineBox(poseStack, lines(), planeBox, 1f, 0.3f, 1f, 1f)
+
+        if (be.passThrough && be.thicknessBox != null) {
+            LevelRenderer.renderLineBox(poseStack, lines(), be.collisionBox.move(origin.reverse()), 0.25f, 1f, 0.35f, 1f)
+        }
+
         if (be.linkMode == PortalLinkMode.PAIR || route == null || !be.shouldRender) {
             DebugRenderer.renderFilledBox(poseStack, bufferSource, quad, 1f, 0.3f, 1f, if (be.shouldRender) 0.18f else 0.07f)
         }

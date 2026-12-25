@@ -3,9 +3,13 @@ package dev.dominiklol.brokenportals.impl.block
 import dev.dominiklol.brokenportals.impl.compat.simulated.PortalSubLevelGuard
 import dev.dominiklol.brokenportals.impl.registry.BPItems
 import net.minecraft.core.BlockPos
+import net.minecraft.network.chat.Component
 import net.minecraft.server.level.ServerLevel
 import net.minecraft.util.RandomSource
 import net.minecraft.world.entity.player.Player
+import net.minecraft.world.item.Item
+import net.minecraft.world.item.ItemStack
+import net.minecraft.world.item.TooltipFlag
 import net.minecraft.world.item.context.BlockPlaceContext
 import net.minecraft.world.level.BlockGetter
 import net.minecraft.world.level.Level
@@ -16,9 +20,19 @@ import net.minecraft.world.phys.shapes.CollisionContext
 import net.minecraft.world.phys.shapes.EntityCollisionContext
 import net.minecraft.world.phys.shapes.Shapes
 import net.minecraft.world.phys.shapes.VoxelShape
+import net.thebrokenscript.brokencore.api.dsl.c
 
 @Deprecated("Use fixed-size portal shapes and the Portal Builder")
 class PortalExtenderBlock(properties: Properties) : Block(properties) {
+    override fun appendHoverText(
+        stack: ItemStack,
+        context: Item.TooltipContext,
+        tooltipComponents: MutableList<Component>,
+        tooltipFlag: TooltipFlag
+    ) {
+        tooltipComponents += "Legacy System for portals, do not use".c
+    }
+
     override fun getRenderShape(state: BlockState) = RenderShape.INVISIBLE
 
     override fun getStateForPlacement(context: BlockPlaceContext): BlockState? =

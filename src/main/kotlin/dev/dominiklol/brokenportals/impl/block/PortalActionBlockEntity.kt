@@ -59,6 +59,10 @@ class PortalActionBlockEntity(type: BlockEntityType<*>, pos: BlockPos, state: Bl
     var up = 0.0
     var doFront = false
     var front = 0.0
+    var doWidth = false
+    var width = 0.0
+    var doHeight = false
+    var height = 0.0
 
     var relative = false
     var partnerToo = false
@@ -68,7 +72,8 @@ class PortalActionBlockEntity(type: BlockEntityType<*>, pos: BlockPos, state: Bl
 
     var single = false
     internal var afterActions: List<ActionAfter> = emptyList()
-    internal val hasMotion get() = doRoll || doRight || doUp || doFront
+    internal val hasSizeMotion get() = doWidth || doHeight
+    internal val hasMotion get() = doRoll || doRight || doUp || doFront || hasSizeMotion
 
     internal fun absolute(ref: ActionTarget): ActionTarget {
         val pos = blockPos.offset(BlockPos.of(ref.pos).rotate(rotation))
@@ -123,7 +128,8 @@ class PortalActionBlockEntity(type: BlockEntityType<*>, pos: BlockPos, state: Bl
     internal fun restoreMotion(ticks: Int): Boolean {
         val world = level as? ServerLevel ?: return false
         val controller = targetController(world) ?: return false
-        val partner = if (partnerToo) controller.partner(world.server) ?: return false else null
+        val partner = if (partnerToo) controller.partner(world.server) else null
+        if (partnerToo && partner == null) return false
         if (driving) {
             if (!stopDrive(world)) return false
             sequence.cancel()
@@ -348,6 +354,12 @@ class PortalActionBlockEntity(type: BlockEntityType<*>, pos: BlockPos, state: Bl
     }
 
     internal fun completionAccessProblem(player: ServerPlayer, level: ServerLevel): String? {
+        if (partnerToo) {
+            val partner = targetController(level)?.partner(level.server)
+            if (partner != null && !player.mayInteract(partner.level as ServerLevel, partner.blockPos))
+                return "You cannot edit the motion target’s partner"
+        }
+
         for ([index, action] in afterActions.withIndex()) for (ref in action.targets()) {
             val controller = resolveStep(level, action, ref) ?: continue
             val partner = if (action.effect.requiresPair || action.effect == ActionPost.SET_ENTRANCE)
@@ -401,7 +413,7 @@ class PortalActionBlockEntity(type: BlockEntityType<*>, pos: BlockPos, state: Bl
         val spec = motionSpec((seconds * 20.0).toInt().coerceAtLeast(0))
         PortalMotions.start(be, owner, spec)
         if (activation.playSounds) playSound(be)
-        if (partnerToo && partner != null) {
+        if (partner != null) {
             PortalMotions.start(partner, owner, spec)
             if (activation.playSounds) playSound(partner)
         }
@@ -419,12 +431,29 @@ class PortalActionBlockEntity(type: BlockEntityType<*>, pos: BlockPos, state: Bl
         roll.takeIf { doRoll }?.toFloat(),
         right.takeIf { doRight }, up.takeIf { doUp }, front.takeIf { doFront },
         relative, durationTicks, easeType, easeMode,
+        width.takeIf { doWidth }, height.takeIf { doHeight },
     )
 
     private fun check(level: ServerLevel): String? {
         if (hasMotion && targetController(level) == null) return "Choose a loaded motion target"
+
+        if (hasSizeMotion) {
+            val portal = targetController(level) ?: return "Choose a loaded size target"
+            sizeMotionProblem(portal)?.let { return it }
+
+            if (partnerToo) {
+                val partner = portal.partner(level.server) ?: return "Load the partner to resize both controllers"
+                sizeMotionProblem(partner)?.let { return it }
+            }
+        }
         if (!hasMotion && afterActions.isEmpty()) return "Choose motion or add an after action"
         return completionProblem(level)
+    }
+
+    internal fun sizeMotionProblem(portal: PortalControllerBlockEntity): String? {
+        val shape = portal.shape ?: return "Size actions require a fixed-size portal"
+        if (shape.infinite) return "Infinite portals cannot be resized"
+        return null
     }
 
     internal fun completionProblem(level: ServerLevel): String? {
@@ -460,21 +489,24 @@ class PortalActionBlockEntity(type: BlockEntityType<*>, pos: BlockPos, state: Bl
         }
         val be = targetController(level)!!
         val partner = if (partnerToo) be.partner(level.server) else null
-        fun go(c: PortalControllerBlockEntity) {
+
+        fun go(c: PortalControllerBlockEntity, spec: PortalMotions.Spec) {
             if (loop.enabled) {
                 val period = loop.seconds.coerceIn(ActionLoop.MIN_SECONDS, MAX_SECONDS)
-                PortalMotions.startLoop(c, owner, motionSpec(kotlin.math.round(period * 20.0).toInt()), loop)
+                PortalMotions.startLoop(c, owner, spec.copy(durationTicks = kotlin.math.round(period * 20.0).toInt()), loop)
             } else {
                 PortalMotions.startContinuous(
-                    c, owner, roll.takeIf { doRoll }?.toFloat(),
-                    right.takeIf { doRight }, up.takeIf { doUp }, front.takeIf { doFront },
+                    c, owner, spec.roll, spec.right, spec.up, spec.front, spec.width, spec.height,
                 )
             }
         }
-        go(be)
+
+        val spec = motionSpec(0)
+        go(be, spec)
         if (activation.playSounds) playSound(be)
-        if (partnerToo && partner != null) {
-            go(partner)
+
+        if (partner != null) {
+            go(partner, spec)
             if (activation.playSounds) playSound(partner)
         }
         watchCompletion(partner, activation)
@@ -572,6 +604,8 @@ class PortalActionBlockEntity(type: BlockEntityType<*>, pos: BlockPos, state: Bl
         tag.putBoolean("doRight", doRight); tag.putDouble("right", right)
         tag.putBoolean("doUp", doUp); tag.putDouble("up", up)
         tag.putBoolean("doFront", doFront); tag.putDouble("front", front)
+        tag.putBoolean("doWidth", doWidth); tag.putDouble("width", width)
+        tag.putBoolean("doHeight", doHeight); tag.putDouble("height", height)
         tag.putBoolean("relative", relative)
         tag.putBoolean("partner", partnerToo)
         tag.putBoolean("continuous", continuous)
@@ -637,6 +671,8 @@ class PortalActionBlockEntity(type: BlockEntityType<*>, pos: BlockPos, state: Bl
         doRight = tag.getBoolean("doRight"); right = tag.getDouble("right")
         doUp = tag.getBoolean("doUp"); up = tag.getDouble("up")
         doFront = tag.getBoolean("doFront"); front = tag.getDouble("front")
+        doWidth = tag.getBoolean("doWidth"); width = tag.getDouble("width")
+        doHeight = tag.getBoolean("doHeight"); height = tag.getDouble("height")
         relative = tag.getBoolean("relative")
         partnerToo = tag.getBoolean("partner")
         continuous = tag.getBoolean("continuous")

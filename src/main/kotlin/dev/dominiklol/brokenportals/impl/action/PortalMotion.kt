@@ -14,8 +14,11 @@ class PortalMotion(
     val easeType: Int,
     val easeMode: Int,
     val loop: LoopStart? = null,
+    val size: Vec3 = Vec3.ZERO,
 ) {
-    data class LoopStart(val roll: Double, val shift: Vec3, val configKey: Int? = null)
+    data class LoopStart(val roll: Double, val shift: Vec3, val configKey: Int? = null, val size: Vec3 = Vec3.ZERO)
+
+    internal val resizes = size != Vec3.ZERO || (loop?.size ?: Vec3.ZERO) != Vec3.ZERO
 
     internal var completed = false
 
@@ -62,22 +65,31 @@ class PortalMotion(
         return loop?.shift?.add(movement) ?: movement
     }
 
+    fun sizeAt(time: Double): Vec3 {
+        val change = size.scale(amount(time))
+        return loop?.size?.add(change) ?: change
+    }
+
     fun save(): CompoundTag = CompoundTag().apply {
         putLong("owner", owner)
         if (continuous) putBoolean("continuous", true)
         putDouble("roll", roll)
         putDouble("r", shift.x); putDouble("u", shift.y); putDouble("f", shift.z)
+        putDouble("width", size.x)
+        putDouble("height", size.y)
         putLong("start", start)
         putInt("duration", duration)
         putByte("ease", easeType.toByte())
         putByte("mode", easeMode.toByte())
-        loop?.let {
+        loop?.let { (val roll1 = roll, val shift1 = shift, val configKey, val size1 = size) ->
             put("loop", CompoundTag().apply {
-                putDouble("roll", it.roll)
-                putDouble("r", it.shift.x)
-                putDouble("u", it.shift.y)
-                putDouble("f", it.shift.z)
-                it.configKey?.let { key -> putInt("configKey", key) }
+                putDouble("roll", roll1)
+                putDouble("r", shift1.x)
+                putDouble("u", shift1.y)
+                putDouble("f", shift1.z)
+                putDouble("width", size1.x)
+                putDouble("height", size1.y)
+                configKey?.let { key -> putInt("configKey", key) }
             })
         }
     }
@@ -94,8 +106,10 @@ class PortalMotion(
             tag.getByte("mode").toInt(),
             tag.getCompound("loop").takeIf { tag.contains("loop", Tag.TAG_COMPOUND.toInt()) }?.let { loop ->
                 LoopStart(loop.getDouble("roll"), Vec3(loop.getDouble("r"), loop.getDouble("u"), loop.getDouble("f")),
-                    if (loop.contains("configKey")) loop.getInt("configKey") else null)
+                    if (loop.contains("configKey")) loop.getInt("configKey") else null,
+                    Vec3(loop.getDouble("width"), loop.getDouble("height"), 0.0))
             },
+            Vec3(tag.getDouble("width"), tag.getDouble("height"), 0.0),
         )
     }
 }

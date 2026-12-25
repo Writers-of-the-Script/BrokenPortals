@@ -98,6 +98,7 @@ object PortalEditorClient {
         poseStack.pushPose()
         poseStack.translate(-cam.x, -cam.y, -cam.z)
         box?.let { LevelRenderer.renderLineBox(poseStack, lines, it, 1f, 0.85f, 0.2f, 1f) }
+        screen.previewThicknessBox()?.let { LevelRenderer.renderLineBox(poseStack, lines, it, 0.25f, 1f, 0.35f, 1f) }
         partner?.let { LevelRenderer.renderLineBox(poseStack, lines, it, 0.25f, 0.9f, 1f, 1f) }
         if (box != null) screen.previewOrientation()?.let { renderRoll(poseStack, lines, box, it.front, it.top, screen.previewRoll()) }
         poseStack.popPose()
