@@ -24,6 +24,11 @@ object BPClientCommands {
                     0
                 }
 
+                add("gpuOcclusion [bool]", BoolArgumentType.bool()) {
+                    PortalRenderer.occlusionCheck = BoolArgumentType.getBool(it, "bool")
+                    0
+                }
+
                 add("clipCaps [bool]", BoolArgumentType.bool()) {
                     PortalRenderer.clipCaps = BoolArgumentType.getBool(it, "bool")
                     0

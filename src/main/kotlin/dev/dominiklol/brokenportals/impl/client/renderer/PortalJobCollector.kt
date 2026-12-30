@@ -461,6 +461,7 @@ internal class PortalJobCollector {
 
         var tooFarCount = 0
         var outsideFrustumCount = 0
+        val outsideFrustum = ArrayList<String>()
         profiler.push("filter")
         val candidates = ArrayList<Candidate>()
         for (p in scan) {
@@ -480,7 +481,10 @@ internal class PortalJobCollector {
             }
 
             if (!view.cull.isVisible(cull.bounds)) {
-                if (logSkips) outsideFrustumCount++
+                if (logSkips) {
+                    outsideFrustumCount++
+                    if (view.depth == 0) outsideFrustum += a.blockPos.toShortString()
+                }
                 continue
             }
 
@@ -498,8 +502,12 @@ internal class PortalJobCollector {
             if (screenTests && rect == null) {
                 skip(a, "outside the view's portal rect"); continue
             }
+
             if (!twisted && !view.deepView && PortalOcclusionQueries.consider(level, view, a, cull.plane, dist, rect?.clip)) {
-                skip(a, "GPU occluded"); continue
+
+                if (view.depth > 0 || !lookedAt(cull.plane, view.pos, viewProjection)) {
+                    skip(a, "GPU occluded"); continue
+                }
             }
             candidates += Candidate(p, cull.plane, side, dist, rect)
         }
@@ -508,6 +516,14 @@ internal class PortalJobCollector {
             "[portal] view at depth {} (exit {}): {} candidates, {} scanned, {} loaded, {} scanned but too far, {} scanned but outside the frustum",
             view.depth, exit?.blockPos, candidates.size, scan.size, cache.pairs.size, tooFarCount, outsideFrustumCount
         )
+        if (logSkips && view.depth == 0) {
+            val mc = Minecraft.getInstance()
+            logger.info(
+                "[portal] camera at {}, yaw {}, pitch {}, looking at {}; outside the frustum: {}",
+                view.pos, mc.gameRenderer.mainCamera.yRot, mc.gameRenderer.mainCamera.xRot,
+                mc.hitResult?.location, outsideFrustum
+            )
+        }
         if (candidates.isEmpty()) return emptyList()
 
         profiler.push("facing")
@@ -580,6 +596,7 @@ internal class PortalJobCollector {
             jobs += job
 
         }
+        if (logSkips) logger.info("[portal] view at depth {} draws: {}", view.depth, jobs.map { it.a?.blockPos?.toShortString() })
         return jobs
     }
 
@@ -613,6 +630,18 @@ internal class PortalJobCollector {
         }
 
         return if (ex <= sx || ey <= sy) null else ScreenProjection(poly, sx, sy, ex, ey)
+    }
+
+    private fun lookedAt(plane: PortalPlane, eye: Vec3, viewProjection: Matrix4f): Boolean {
+        val far = Matrix4f(viewProjection).invert().transformProject(Vector3f(0f, 0f, 0.5f))
+        val look = Vec3(far.x.toDouble(), far.y.toDouble(), far.z.toDouble())
+        val speed = look.dot(plane.normal)
+
+        if (abs(speed) < 1e-9) return false
+
+        val t = -plane.signedDistance(eye) / speed
+
+        return t > 0.0 && plane.containsLaterally(eye.add(look.scale(t)))
     }
 
     private fun facingPortals(

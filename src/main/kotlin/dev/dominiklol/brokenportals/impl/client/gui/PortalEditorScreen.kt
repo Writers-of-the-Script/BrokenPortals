@@ -62,7 +62,7 @@ class PortalEditorScreen(state: PortalEditorState) : PortalTabbedScreen(Componen
     private var destroyButton: Button? = null
     private var destroyArmedUntil = 0L
 
-    override val tabs = listOf("Shape", "Facing", "Link", "Collision", "Options", "OBB")
+    override val tabs = listOf("Shape", "Facing", "Link", "Collision", "Options", "Rotation")
 
     init {
         load(state)
@@ -330,7 +330,7 @@ class PortalEditorScreen(state: PortalEditorState) : PortalTabbedScreen(Componen
         }.bounds(left + 180, row(3), 140, 20).build())
 
         hint("Angles are relative to the controller facing.", left, row(4))
-        hint("Legacy roll keeps the opening fixed when Rotate aperture is off.", left, row(5))
+        hint("roll keeps the opening fixed when Rotate aperture is off.", left, row(5))
     }
 
     private fun optionsTab() {
