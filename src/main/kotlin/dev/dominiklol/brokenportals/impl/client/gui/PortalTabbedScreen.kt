@@ -67,7 +67,7 @@ abstract class PortalTabbedScreen(title: Component) : Screen(title) {
 
         tab = tab.coerceIn(0, tabs.lastIndex)
         val w = PANEL_W / tabs.size
-        for ((i, name) in tabs.withIndex()) {
+        for ([i, name] in tabs.withIndex()) {
             val tw = if (i == tabs.lastIndex) PANEL_W - i * w else w
             addRenderableWidget(TabButton(left + i * w, topY + TAB_TOP, tw, i, name))
         }
@@ -148,7 +148,7 @@ abstract class PortalTabbedScreen(title: Component) : Screen(title) {
     }
 
     private fun orderedLines(): List<StatusLine> {
-        val (flagged, other) = (clientStatus() + status).partition { rank(levelOf(it)) >= 2 }
+        val [flagged, other] = (clientStatus() + status).partition { rank(levelOf(it)) >= 2 }
         return buildList {
             addAll(listOfNotNull(this@PortalTabbedScreen.localMessage))
             addAll(flagged)
@@ -206,8 +206,8 @@ abstract class PortalTabbedScreen(title: Component) : Screen(title) {
         g.fill(x, bodyTop, x + SIDE_W, bottom, STATUS_BG)
 
         val rows = ArrayList<Pair<FormattedCharSequence, Int>>()
-        for ((level, msg) in orderedLines()) {
-            for (seq in font.split(Component.literal(prefix(level) + msg), SIDE_W - 10)) rows += seq to color(level)
+        for ((level, text) in orderedLines()) {
+            for (seq in font.split(Component.literal(prefix(level) + text), SIDE_W - 10)) rows += seq to color(level)
         }
         if (rows.isEmpty()) rows += Component.literal("Nothing to report").visualOrderText to HINT_COLOR
 
@@ -218,7 +218,7 @@ abstract class PortalTabbedScreen(title: Component) : Screen(title) {
 
         var y = textTop
         for (i in statusScroll until min(rows.size, statusScroll + visible)) {
-            val (seq, c) = rows[i]
+            val [seq, c] = rows[i]
             g.drawString(font, seq, x + 4, y, c)
             y += 10
         }
@@ -297,7 +297,7 @@ abstract class PortalTabbedScreen(title: Component) : Screen(title) {
         private const val TAB_TOP = 13
         private const val TAB_H = 18
         private const val CONTENT_TOP = TAB_TOP + TAB_H + 8
-        private const val CONTENT_ROWS = 6
+        private const val CONTENT_ROWS = 7
         private const val FOOTER_TOP = CONTENT_TOP + ROW * CONTENT_ROWS + 4
         private const val PANEL_H = FOOTER_TOP + 20
 
@@ -319,6 +319,7 @@ abstract class PortalTabbedScreen(title: Component) : Screen(title) {
             return "%.5f".format(Locale.ROOT, v).trimEnd('0').trimEnd('.')
         }
 
+        @Suppress("DestructingShortFormNameMismatch")
         private fun levelOf(line: StatusLine): Int {
             val (level, _) = line
             return level

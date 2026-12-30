@@ -726,6 +726,7 @@ object PortalApi {
             setVisible(portal, !source.noRender)
             setRenderingOptions(portal, source.noSelfRender, source.interpolateGeometry)
             setDeepRecursion(portal, source.deepView)
+            setRecursionFog(portal, !source.noFog)
             if (!backed) setPlaneOffset(portal, source.planeOffset)
             if (source.mirror) {
                 portal.mirror = source.mirror
@@ -1027,6 +1028,15 @@ object PortalApi {
         portal.level?.let(::requireServerThread)
         if (portal.deepView == enabled) return
         portal.deepView = enabled
+        portal.markChanged()
+    }
+
+    /** Without [fog], a recursion through [portal] ends in a picture of itself and looks endless. */
+    @JvmStatic
+    fun setRecursionFog(portal: PortalControllerBlockEntity, fog: Boolean) {
+        portal.level?.let(::requireServerThread)
+        if (portal.noFog == !fog) return
+        portal.noFog = !fog
         portal.markChanged()
     }
 

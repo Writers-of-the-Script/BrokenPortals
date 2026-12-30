@@ -209,6 +209,8 @@ object PortalRenderer {
     private const val WALL_PLANE_EPS = 1e-5
     private const val WALL_DEPTH_OUTSET = 1.0 / 512.0
     private const val WALL_BACKED_OUTSET = 1.0 / 128.0
+    private const val WALL_OUTSET_MIN = 1.0 / 1024.0
+    private const val WALL_OUTSET_PER_BLOCK = 1.0 / 4096.0
     private const val WALL_DEPTH_NDC_MARGIN = 2e-7
     private const val WALL_DEPTH_MAX_MARGIN = 1e-6
     private const val WALL_DEPTH_SLOPE_PIXELS = 0.125
@@ -842,7 +844,7 @@ object PortalRenderer {
             if (canCopy && !realLevel) {
                 if (drawRepeatedTerrain(ctx, view, job)) continue
                 if (nestedLeft <= 0 && !(job.priority && priorityLeft > 0) && (!sure || repeatedFogTail)) {
-                    fillOpening(view, job)
+                    fillOpening(ctx, view, job)
                     continue
                 }
             }
@@ -855,7 +857,11 @@ object PortalRenderer {
                 irisFrames++
             }
 
-            val face = projectFace(view, job) ?: continue
+            val face = projectFace(view, job)
+            if (face == null) {
+                if (canCopy && job.a?.noFog == true) fillOpening(ctx, view, job, anySize = true)
+                continue
+            }
             var held = 0
             if (view.depth >= 1) {
                 val remaining = jobs.size - index
@@ -1209,6 +1215,13 @@ object PortalRenderer {
             closeFinalOpening(ctx, job, vPos, vView, oblique, childTarget, childRect, faceFrustum)
         }
 
+        if (job.a?.noFog == true && !job.mirror) {
+            PortalEndImage.remember(job.a, view.depth, childTarget, childRect, frame) {
+                PortalEndImage.quad(job.a.portalPlane.corners, view.pos, view.view, view.projection)
+            }
+            childTarget.bindWrite(true)
+        }
+
         ctx.mc.profiler.push("composite")
         applyScissor(childRect)
         forceAlpha(oblique)
@@ -1251,6 +1264,14 @@ object PortalRenderer {
 
     @JvmField
     var recursionFog = true
+
+    @JvmField
+    var endImageDepth = 0.5f
+
+    @JvmField
+    var detailPixels = 48f
+
+    internal const val NO_FOG = 1e6f
 
     @JvmField
     var recursionFogStart = maxDepth - 4f
@@ -1317,6 +1338,33 @@ object PortalRenderer {
         return tunnelFog(depth, near, far - near, vStart, vEnd, loaded, s, e)
     }
 
+    internal fun fillWithImage(
+        portal: PortalControllerBlockEntity?, depth: Int, poly: List<Vector3f>, target: RenderTarget,
+        eye: Vec3, view: Matrix4f, projection: Matrix4f,
+    ): Boolean {
+        if (portal == null || !portal.noFog || portal.isInfinite) return false
+        val to = PortalEndImage.quad(portal.portalPlane.corners, eye, view, projection)
+        val mask = PortalMaskProjection.of(portal, eye, view, projection)
+        return withImageState { PortalEndImage.fill(portal, depth, poly, to, target, frame, mask) }
+    }
+
+    internal inline fun withImageState(draw: () -> Boolean): Boolean {
+        RenderSystem.enableDepthTest()
+        RenderSystem.depthFunc(GL11.GL_LEQUAL)
+        RenderSystem.depthMask(true)
+        RenderSystem.colorMask(true, true, true, false)
+        RenderSystem.disableBlend()
+        RenderSystem.disableCull()
+        GL11.glEnable(GL32.GL_DEPTH_CLAMP)
+        try {
+            return draw()
+        } finally {
+            GL11.glDisable(GL32.GL_DEPTH_CLAMP)
+            RenderSystem.colorMask(true, true, true, true)
+            RenderSystem.enableCull()
+        }
+    }
+
     private fun closeFinalOpening(
         ctx: Ctx, job: Job, vPos: Vec3, vView: Matrix4f, projection: Matrix4f, target: TextureTarget,
         rect: IntArray, frustum: Frustum,
@@ -1328,12 +1376,18 @@ object PortalRenderer {
         for (p in pairs(ctx.level)) {
             if (!samePortal(p.b, job.b) || samePortal(p.a, job.b) || p.mirror) continue
             if (!p.accepts(vPos) || !frustum.isVisible(p.cullBox)) continue
-            val poly = projectQuad(p.planeA.corners, vPos, vView, projection, nearPlaneClip = true) ?: continue
+            val poly = projectQuad(openCorners(p.a, p.planeA, vPos), vPos, vView, projection, nearPlaneClip = true) ?: continue
             val level = p.a.level as? ClientLevel ?: continue
             val filled = wallDepthPoly(poly, wallDepthCorrection(p.planeA, vPos, pv, target.width, target.height,
                 hasWallBacking(level, p.planeA, vPos)))
             target.bindWrite(true)
             applyScissor(rect)
+            if (p.a.noFog && samePortal(p.a, job.a)) {
+                val last = View(vPos, vView, projection, target, maxDepth, rect, frustum, job.b, false, job.planeB, job)
+                last.fog = lastTerrainFog
+                if (closeWithRoom(ctx, last, job, filled)) continue
+            }
+            if (fillWithImage(p.a, maxDepth, filled, target, vPos, vView, projection)) continue
             withIdentityModelView {
 
                 setProjection(Matrix4f())
@@ -1382,6 +1436,7 @@ object PortalRenderer {
             if (world == null) {
                 PortalMaskTextures.clear()
                 PortalStencilTarget.releaseRepeatTarget()
+                PortalEndImage.clear()
                 PortalStencilTarget.repeatTargetUnsupported = false
                 PortalGpuProfiler.clear()
                 PortalOcclusionQueries.clear()
@@ -1549,7 +1604,9 @@ object PortalRenderer {
         if (ref != null && ctx.world == null && !foggy && camera.fluidInCamera == FogType.NONE &&
             RenderSystem.getShaderFogEnd() >= terrainDistance * 0.9f
         ) {
-            tunnelFogFor(job, vPos, depth, ref.start, ref.end, terrainDistance)?.let { [start, end] ->
+            val range = if (depth > 1 && job.a?.noFog == true) floatArrayOf(NO_FOG, NO_FOG * 2f)
+            else tunnelFogFor(job, vPos, depth, ref.start, ref.end, terrainDistance)
+            range?.let { [start, end] ->
                 RenderSystem.setShaderFogStart(start)
                 RenderSystem.setShaderFogEnd(end)
                 recursive = true
@@ -2223,6 +2280,68 @@ object PortalRenderer {
         return abs(c - round(c)) <= WALL_PLANE_EPS
     }
 
+    @JvmRecord
+    private data class OpenKey(val level: ClientLevel, val plane: PortalPlane, val positive: Boolean)
+
+    private const val OPEN_MAX_SIDE = 64
+    private val openCornersCache = HashMap<OpenKey, List<Vec3>>()
+    private var openCornersFrame = -1
+
+    /**
+     * The corners of [plane] without the outer rows of blocks that have a solid block right in front of them. The portal's
+     * surface wins against anything that touches it, so behind a wall it would show as a thin line along the wall's edge.
+     * The plane's own list if there is nothing to cut off.
+     */
+    internal fun openCorners(portal: PortalControllerBlockEntity?, plane: PortalPlane, eye: Vec3): List<Vec3> {
+        if (portal == null || portal.isInfinite || portal.dynamicGeometry || portal.interpolateGeometry || !isWallPlane(plane)) {
+            return plane.corners
+        }
+        val level = portal.level as? ClientLevel ?: return plane.corners
+        if (openCornersFrame != frame) {
+            openCornersFrame = frame
+            openCornersCache.clear()
+        }
+        return openCornersCache.getOrPut(OpenKey(level, plane, plane.signedDistance(eye) > 0.0)) { findOpenCorners(level, plane, eye) }
+    }
+
+    private fun findOpenCorners(level: ClientLevel, plane: PortalPlane, eye: Vec3): List<Vec3> {
+        val axis = plane.axis
+        val [ua, va] = OTHER_AXES.getValue(axis)
+        val box = plane.box
+        var u0 = floor(box.min(ua) + CAP_BOUNDARY_EPS).toInt()
+        var u1 = ceil(box.max(ua) - CAP_BOUNDARY_EPS).toInt()
+        var v0 = floor(box.min(va) + CAP_BOUNDARY_EPS).toInt()
+        var v1 = ceil(box.max(va) - CAP_BOUNDARY_EPS).toInt()
+        if (u1 - u0 > OPEN_MAX_SIDE || v1 - v0 > OPEN_MAX_SIDE) return plane.corners
+
+        val head = BlockPos.containing(eye)
+        if (level.getBlockState(head).isSolidRender(level, head)) return plane.corners
+
+        val at = plane.center.get(axis).roundToInt()
+        val pos = IntArray(3)
+        pos[axis.ordinal] = if (plane.signedDistance(eye) > 0.0) at else at - 1
+        fun covered(u: Int, v: Int): Boolean {
+            pos[ua.ordinal] = u
+            pos[va.ordinal] = v
+            val p = BlockPos(pos[0], pos[1], pos[2])
+            val state = level.getBlockState(p)
+            return state.renderShape == RenderShape.MODEL && state.isSolidRender(level, p)
+        }
+
+        val before = intArrayOf(u0, u1, v0, v1)
+        while (u0 < u1 && (v0 until v1).all { covered(u0, it) }) u0++
+        while (u0 < u1 && (v0 until v1).all { covered(u1 - 1, it) }) u1--
+        while (v0 < v1 && (u0 until u1).all { covered(it, v0) }) v0++
+        while (v0 < v1 && (u0 until u1).all { covered(it, v1 - 1) }) v1--
+        if (u0 >= u1 || v0 >= v1 || before.contentEquals(intArrayOf(u0, u1, v0, v1))) return plane.corners
+
+        fun fit(p: Vec3, a: Direction.Axis, low: Int, high: Int): Vec3 {
+            val c = p.get(a)
+            return p.with(a, max(low.toDouble(), min(high.toDouble(), c)))
+        }
+        return plane.corners.map { fit(fit(it, ua, u0, u1), va, v0, v1) }
+    }
+
     private fun hasWallBacking(level: ClientLevel, plane: PortalPlane, cam: Vec3): Boolean {
         if (!isWallPlane(plane)) return false
         val d = plane.signedDistance(cam)
@@ -2250,7 +2369,11 @@ object PortalRenderer {
 
     internal fun wallDepthPoly(poly: List<Vector3f>, view: View, job: Job, wallBacked: Boolean = wallBacking(job, view.pos)): List<Vector3f> {
         if (!isWallPlane(job.planeA)) return poly
-        return wallDepthPoly(poly, wallDepthCorrection(job.planeA, view.pos, Matrix4f(view.projection).mul(view.view),
+        val open = openCorners(job.a, job.planeA, view.pos)
+        val visible = if (open === job.planeA.corners) poly else projectQuad(
+            jobCollector.clipBeyondExit(open, view), view.pos, view.view, view.projection, nearPlaneClip = view.depth > 0
+        ) ?: poly
+        return wallDepthPoly(visible, wallDepthCorrection(job.planeA, view.pos, Matrix4f(view.projection).mul(view.view),
             view.target.width, view.target.height, wallBacked))
     }
 
@@ -2267,7 +2390,8 @@ object PortalRenderer {
         if (abs(d) <= ON_PLANE_EPSILON) return null
         val n = plane.normal
 
-        val offset = min(if (wallBacked) WALL_BACKED_OUTSET else WALL_DEPTH_OUTSET, abs(d) * 0.25) * sign(d)
+        val most = min(if (wallBacked) WALL_BACKED_OUTSET else WALL_DEPTH_OUTSET, abs(d) * 0.25)
+        val offset = min(most, max(WALL_OUTSET_MIN, abs(d) * WALL_OUTSET_PER_BLOCK)) * sign(d)
         val invT = Matrix4d(pv).invert().transpose()
         val a = invT.transform(Vector4d(n.x, n.y, n.z, d))
         val b = invT.transform(Vector4d(n.x, n.y, n.z, d - offset))

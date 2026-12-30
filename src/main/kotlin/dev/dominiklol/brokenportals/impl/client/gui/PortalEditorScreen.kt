@@ -55,6 +55,7 @@ class PortalEditorScreen(state: PortalEditorState) : PortalTabbedScreen(Componen
     private var mobVision = false
     private var interpolateGeometry = false
     private var deepView = false
+    private var noFog = false
     private var interpolationCheckbox: Checkbox? = null
 
     private var applyButton: Button? = null
@@ -126,6 +127,7 @@ class PortalEditorScreen(state: PortalEditorState) : PortalTabbedScreen(Componen
         mobVision = flags.mobVision
         interpolateGeometry = flags.interpolateGeometry
         deepView = flags.deepView
+        noFog = flags.noFog
 
         status = s.status
     }
@@ -355,6 +357,10 @@ class PortalEditorScreen(state: PortalEditorState) : PortalTabbedScreen(Componen
         y = row(5)
         addRenderableWidget(checkbox("Deep recursion", deepView, left, y) { deepView = it })
         hint("many portals in one view, no particles after the first", left + 120, y)
+
+        y = row(6)
+        addRenderableWidget(checkbox("No fog", noFog, left, y) { noFog = it })
+        hint("a recursion ends in a picture of itself, not in fog", left + 110, y)
     }
 
     override fun render(g: GuiGraphics, mouseX: Int, mouseY: Int, partialTick: Float) {
@@ -504,7 +510,7 @@ class PortalEditorScreen(state: PortalEditorState) : PortalTabbedScreen(Componen
             facing,
             EditorLink(linked, linkPos.asLong(), linkDim.ifEmpty { dimension }, linkBoth, linkMode),
             EditorFlags(exitOnly, noRender, copyShape && linked, side, passThrough, roll.toFloat(), noSelfRender,
-                interpolateGeometry, mirror, mobVision, orientedCollision || obb, pitch.toFloat(), yaw.toFloat(), obb, deepView),
+                interpolateGeometry, mirror, mobVision, orientedCollision || obb, pitch.toFloat(), yaw.toFloat(), obb, deepView, noFog),
             text[PORTAL_NAME].orEmpty(),
             thickness,
         )

@@ -85,7 +85,6 @@ internal object PortalTracer {
     @JvmField
     var rebuildCooldownMillis = 250L
 
-    /** Entities, chests, signs and other block entities in traced views. */
     @JvmField
     var objects = true
 
@@ -95,11 +94,9 @@ internal object PortalTracer {
     @JvmField
     var maxObjectQuads = 60_000
 
-    /** Block entities are copied again every this many frames, entities every frame. */
     @JvmField
     var blockEntityInterval = 3
 
-    /** Traced views while a shader pack is on. */
     @JvmField
     var withShaderPacks = true
 
@@ -242,7 +239,6 @@ internal object PortalTracer {
         return max(b.xsize, max(b.ysize, b.zsize)) <= maxRegionSize - 2 * MIN_MARGIN
     }
 
-    /** Whether views behind portals are traced at all right now. */
     fun active(): Boolean = enabled && !PortalTraceProgram.failed && (withShaderPacks || !PortalRenderer.irisMode)
 
     fun wants(ctx: Ctx, view: View, job: Job): Boolean = view.depth >= firstDepth && traceable(ctx, view, job)
@@ -259,7 +255,6 @@ internal object PortalTracer {
             PortalRenderer.geometryTwist(job) == null
     }
 
-    /** Whether a portal seen directly by the player can be traced instead of getting an Iris frame. */
     fun readyAtRoot(level: ClientLevel, eye: Vec3, job: Job): Boolean =
         enabled && withShaderPacks && !PortalTraceProgram.failed && job.a?.deepView == true && supported(job) &&
             gpuFor(level, eye, job) != null && PortalTraceProgram.ensure()
@@ -302,7 +297,6 @@ internal object PortalTracer {
         return true
     }
 
-    /** True if [draw] will draw this portal now. Also asks for its blocks if they are missing. */
     fun ready(ctx: Ctx, view: View, job: Job): Boolean =
         wants(ctx, view, job) && gpuFor(ctx.level, view.pos, job) != null && PortalTraceProgram.ensure()
 
@@ -316,7 +310,6 @@ internal object PortalTracer {
         return gpu
     }
 
-    /** Copies entities and block entities near the portals that were traced in the last frames. */
     fun captureObjects(ctx: Ctx) {
         val live = scenes.mapNotNull { s -> s.gpu?.takeIf { s.level === ctx.level && frame - s.lastUsed <= 2 } }
         if (live.isEmpty()) return
@@ -481,7 +474,7 @@ internal object PortalTracer {
         val n = job.planeB.normal
         val center = job.planeB.center.subtract(region.x.toDouble(), region.y.toDouble(), region.z.toDouble())
         val corners = job.planeB.corners
-        val fog = if (PortalRenderer.irisMode) irisFog(ctx) else view.fog?.takeUnless { it.recursive } ?: PortalRenderer.frameFog
+        val fog = if (job.a?.noFog == true || view.via?.a?.noFog == true) null else if (PortalRenderer.irisMode) irisFog(ctx) else view.fog?.takeUnless { it.recursive } ?: PortalRenderer.frameFog
         val color = fogColor(fog)
 
         val light = ctx.gameRenderer.lightTexture()
@@ -513,11 +506,9 @@ internal object PortalTracer {
     }
 
     private fun hidesSelf(view: View, job: Job): Boolean {
-        if (job.a?.noSelfRender == true) return true
-        return view.via?.a?.noSelfRender == true
+        return job.a?.noSelfRender == true || view.via?.a?.noSelfRender == true
     }
 
-    /** In first person your own body would be in the way when you stand right at the portal. */
     private fun hidesNearSelf(ctx: Ctx, view: View, job: Job): Boolean {
         if (job.mirror || ctx.camera.isDetached) return false
         val eye = ctx.camera.entity.getEyePosition(ctx.partial)
@@ -793,7 +784,6 @@ internal object PortalTracer {
         }
     }
 
-    /** On NeoForge, models can name their own layers. Glass from many mods does, and is unknown to the vanilla lookup. */
     private object ModelLayers {
         private val method: Method? = BakedModel::class.java.methods.firstOrNull {
             it.name == "getRenderTypes" && it.parameterCount == 3 && it.parameterTypes[0] == BlockState::class.java
@@ -829,7 +819,6 @@ internal object PortalTracer {
         private val quad = FloatArray(TraceMesh.STRIDE * 4)
         private var vertex = -1
 
-        /** Set if a shader pack turned off the shading of block sides. Traced views still need it. */
         var flat = false
         private var mesh: TraceMesh? = null
         private var region = 0
@@ -991,7 +980,6 @@ internal object PortalTracer {
             upload(4, objects.quads)
         }
 
-        /** Whether the copied blocks include this one, and it isn't sealed off from the portals. */
         fun reached(x: Int, y: Int, z: Int): Boolean = regions.any { r ->
             r.contains(x - r.x, y - r.y, z - r.z) && r.state[r.index(x - r.x, y - r.y, z - r.z)] != TraceRegion.UNSEEN
         }

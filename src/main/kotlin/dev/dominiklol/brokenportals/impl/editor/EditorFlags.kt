@@ -20,6 +20,7 @@ data class EditorFlags(
     val yaw: Float = 0f,
     val rotateAperture: Boolean = false,
     val deepView: Boolean = false,
+    val noFog: Boolean = false,
 ) {
     private data class Obb(val collision: Boolean, val pitch: Float, val yaw: Float, val aperture: Boolean) {
         companion object {
@@ -48,10 +49,11 @@ data class EditorFlags(
             Endec.BOOLEAN.fieldOf("mirror", EditorFlags::mirror),
             Endec.BOOLEAN.fieldOf("mobVision", EditorFlags::mobVision),
             Obb.ENDEC.fieldOf("obb", EditorFlags::obb),
-            Endec.BOOLEAN.fieldOf("deepView", EditorFlags::deepView)
-        ) { exitOnly, noRender, copyShape, side, passThrough, roll, noSelfRender, interpolateGeometry, mirror, mobVision, obb, deepView ->
+            Endec.BOOLEAN.fieldOf("deepView", EditorFlags::deepView),
+            Endec.BOOLEAN.fieldOf("noFog", EditorFlags::noFog)
+        ) { exitOnly, noRender, copyShape, side, passThrough, roll, noSelfRender, interpolateGeometry, mirror, mobVision, obb, deepView, noFog ->
             EditorFlags(exitOnly, noRender, copyShape, side, passThrough, roll, noSelfRender, interpolateGeometry,
-                mirror, mobVision, obb.collision, obb.pitch, obb.yaw, obb.aperture, deepView)
+                mirror, mobVision, obb.collision, obb.pitch, obb.yaw, obb.aperture, deepView, noFog)
         }
     }
 }
