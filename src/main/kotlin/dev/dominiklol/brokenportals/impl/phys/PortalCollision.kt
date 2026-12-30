@@ -79,8 +79,9 @@ object PortalCollision {
         val forward: Int,
         val side: PortalSide,
     ) {
-        val directional = portal.mounted && side == PortalSide.BOTH
         val surface = portal.portalPlane
+
+        val farHalfOnly = !portal.mounted || side == PortalSide.BOTH
         val physical = if (portal.mounted && portal.passThrough) portal.collisionPlane else surface
 
         private val physicalCustom = if (portal.mounted && customCut != null)
@@ -91,7 +92,7 @@ object PortalCollision {
         fun physicalVolume(entry: Int): List<PortalHalfSpace> {
             if (!portal.mounted) return volume(entry)
             val cuts = physicalCuts ?: PortalConvexCollision.volume(physical, extendAlongAxis(physical.box, -entry * MAX_EXTRA_DEPTH))
-            return if (directional) cuts + behind(physical, entry) else cuts
+            return if (farHalfOnly) cuts + behind(physical, entry) else cuts
         }
 
         val physicalBounds = physicalCustom?.let { physical.transformedBounds(it) }
@@ -104,11 +105,11 @@ object PortalCollision {
 
         fun volume(entry: Int): List<PortalHalfSpace> {
             val cuts = customVolume ?: PortalConvexCollision.volume(surface, extendAlongAxis(box, -entry * MAX_EXTRA_DEPTH))
-            return if (directional) cuts + behind(surface, entry) else cuts
+            return if (farHalfOnly) cuts + behind(surface, entry) else cuts
         }
 
         fun directionalCut(bounds: AABB, entry: Int): AABB? =
-            if (directional) farCut(bounds, surface, entry) else bounds
+            if (farHalfOnly) farCut(bounds, surface, entry) else bounds
 
         fun openSide(v: Double): Double {
             val d = (v - plane) * forward
@@ -133,6 +134,15 @@ object PortalCollision {
             val target = partner(entity) ?: return false
             return portal.transformTo(target) != null
         }
+
+        fun cutSide(from: Vec3): Int = when (side) {
+            PortalSide.FRONT -> forward
+            PortalSide.BACK -> -forward
+            PortalSide.BOTH -> if (surface.signedDistance(from) >= 0.0) 1 else -1
+        }
+
+        fun cutSide(entity: Entity): Int =
+            if (side == PortalSide.BOTH) entrySide(entity) else cutSide(entity.eyePosition)
 
         fun entrySide(player: Entity): Int {
             val distance = physical.signedDistance(player.eyePosition)
@@ -460,8 +470,9 @@ object PortalCollision {
                 !source.mounted && !target.mounted) continue
             val inverse = target.transformTo(source) ?: continue
 
+            // Other exits only cut behind their plane, and everything that counts here is in front of it.
             val cutDestination = target.passThrough && !target.exitOnly && target.hasOpenAperture &&
-                (!target.mounted || target.side != PortalSide.BOTH)
+                target.mounted && target.side != PortalSide.BOTH
             val actualAperture = surface.oriented || target.portalPlane.oriented ||
                 (cutDestination && target.thicknessBox != null)
             val remote = if (aligned) mapBox(slice, forward) else mapObb(slice, forward).enclosingAabb()
@@ -601,7 +612,7 @@ object PortalCollision {
                 if (!o.fixedBounds.intersects(query) || !o.routedFor(entity)) continue
                 val m = motion ?: Motion.of(entity, query).also { motion = it }
                 if (!passingThrough(o, m) && !alreadyInside(m, pos, shape)) continue
-                result = fixedCustomShape(o, pos, result, query, entity)
+                result = fixedCustomShape(o, pos, result, query, o.cutSide(entity), entity)
                 if (result.isEmpty) return result
                 continue
             }
@@ -615,7 +626,7 @@ object PortalCollision {
                     o.entrySide(entity)
                 } else {
                     if (!o.portal.acceptsFrom(entity.eyePosition, CLOSED_SIDE_TOLERANCE)) continue
-                    if (o.surface.signedDistance(entity.eyePosition) >= 0.0) 1 else -1
+                    o.cutSide(entity)
                 }
 
                 if (entry == 0) continue
@@ -636,7 +647,7 @@ object PortalCollision {
                     (m.own.max(o.axis) - m.own.min(o.axis))
                 o.tunnel(depth.coerceIn(0.0, MAX_EXTRA_DEPTH))
             }
-            result = subtract(result, o.directionalCut(cut, entry) ?: continue, pos)
+            result = subtract(result, o.directionalCut(cut, if (entry != 0) entry else o.cutSide(entity)) ?: continue, pos)
             if (result.isEmpty) return result
         }
         return result
@@ -667,10 +678,14 @@ object PortalCollision {
     }
 
     private fun fixedCustomShape(
-        opening: Opening, pos: BlockPos, shape: VoxelShape, query: AABB, entity: Entity,
+        opening: Opening, pos: BlockPos, shape: VoxelShape, query: AABB, entry: Int, entity: Entity,
     ): VoxelShape {
-        if (!opening.surface.oriented) return subtract(shape, requireNotNull(opening.customCut), pos)
-        return subtractOriented(pos, shape, query, requireNotNull(opening.customVolume), entity)
+        if (!opening.surface.oriented) {
+            val custom = requireNotNull(opening.customCut)
+            return subtract(shape, if (entry == 0) custom else opening.directionalCut(custom, entry) ?: return shape, pos)
+        }
+        val cuts = if (entry == 0) requireNotNull(opening.customVolume) else opening.volume(entry)
+        return subtractOriented(pos, shape, query, cuts, entity)
     }
 
     private fun exitShape(p: Probe, entity: Entity, pos: BlockPos, shape: VoxelShape, query: AABB): VoxelShape {
@@ -678,12 +693,12 @@ object PortalCollision {
             it.surface == p.exit && it.routedFor(entity)
         } ?: return shape
 
-        if (opening.fixedBounds != null) return fixedCustomShape(opening, pos, shape, query, entity)
+        if (opening.fixedBounds != null) return fixedCustomShape(opening, pos, shape, query, p.side, entity)
         if (p.side == 0) return shape
         if (opening.surface.oriented) return orientedLocalShape(opening, pos, shape, query, p.side, entity)
         val box = opening.customCut ?: opening.box
         if (!query.intersects(box)) return shape
-        val cut = if (!opening.portal.mounted || (opening.customCut != null && !opening.directional)) box
+        val cut = if (opening.customCut != null && !opening.farHalfOnly) box
         else farCut(box, opening.surface, p.side) ?: return shape
         return subtract(shape, cut, pos)
     }
@@ -694,7 +709,7 @@ object PortalCollision {
         val plane = opening.physical
         if ((opening.physicalBounds ?: opening.customBounds)?.intersects(query) == false) return shape
         if (opening.customCut == null && !plane.worldBox.inflate(MAX_EXTRA_DEPTH + REACH).intersects(query)) return shape
-        val cuts = if (!opening.portal.mounted || probe.get() == null || opening.customCut != null || opening.directional) opening.physicalVolume(entry)
+        val cuts = if (!opening.portal.mounted || probe.get() == null || opening.customCut != null || opening.farHalfOnly) opening.physicalVolume(entry)
         else opening.physicalVolume(entry) + PortalHalfSpace(plane.normal.scale(entry.toDouble()), plane.center)
         return subtractOriented(pos, shape, query, cuts, entity)
     }
@@ -770,7 +785,8 @@ object PortalCollision {
         val rayBox = AABB(from, to)
         if (o.fixedBounds != null) {
             if (!rayBox.inflate(RAY_EPS).intersects(o.fixedBounds)) return null
-            return if (o.surface.oriented) rayInterval(requireNotNull(o.customVolume), from, to) else o.customCut
+            return if (o.surface.oriented) rayInterval(o.volume(o.cutSide(from)), from, to)
+            else o.directionalCut(requireNotNull(o.customCut), o.cutSide(from))
         }
         if (o.surface.oriented) return orientedRayCut(o, from, to)
 
@@ -825,15 +841,19 @@ object PortalCollision {
             if (delta > 0.0) hi = minOf(hi, t) else lo = maxOf(lo, t)
             if (lo >= hi) return null
         }
-        // This shape is used for this ray only; its intersection along the
-        // ray is the exact interval removed by the oriented volume.
+
         return AABB(from.lerp(to, lo), from.lerp(to, hi)).inflate(RAY_EPS)
     }
 
     private fun apertureCut(portal: PortalControllerBlockEntity, origin: Vec3): AABB? {
-        if (!portal.mounted || portal.side != PortalSide.BOTH) return portal.collisionBox
         val plane = portal.portalPlane
-        val entry = if (plane.signedDistance(origin) >= 0.0) 1 else -1
+        if (portal.mounted && portal.side != PortalSide.BOTH) return portal.collisionBox
+        val forward = portal.planeForward.axisDirection.step
+        val entry = when (portal.side) {
+            PortalSide.FRONT -> forward
+            PortalSide.BACK -> -forward
+            PortalSide.BOTH -> if (plane.signedDistance(origin) >= 0.0) 1 else -1
+        }
         return farCut(portal.collisionBox, plane, entry)
     }
 
