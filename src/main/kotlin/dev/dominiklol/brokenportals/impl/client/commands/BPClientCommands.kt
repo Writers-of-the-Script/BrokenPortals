@@ -5,6 +5,7 @@ import com.mojang.brigadier.arguments.BoolArgumentType
 import dev.dominiklol.brokenportals.impl.client.compat.iris.IrisCompat
 import dev.dominiklol.brokenportals.impl.client.renderer.PortalRenderer
 import dev.dominiklol.brokenportals.impl.client.renderer.PortalRendererStage
+import dev.dominiklol.brokenportals.impl.client.renderer.trace.PortalTracer
 import net.minecraft.commands.SharedSuggestionProvider
 import net.thebrokenscript.brokencore.api.commands.CommandDSL
 import net.thebrokenscript.brokencore.api.commands.arguments.EnumArgument
@@ -35,6 +36,21 @@ object BPClientCommands {
 
                 add("portalPlaceholders [bool]", BoolArgumentType.bool()) {
                     IrisCompat.portalPlaceholders = BoolArgumentType.getBool(it, "bool")
+                    0
+                }
+
+                add("deepRecursion [bool]", BoolArgumentType.bool()) {
+                    PortalTracer.enabled = BoolArgumentType.getBool(it, "bool")
+                    0
+                }
+
+                add("deepRecursionObjects [bool]", BoolArgumentType.bool()) {
+                    PortalTracer.objects = BoolArgumentType.getBool(it, "bool")
+                    0
+                }
+
+                add("deepRecursionShaders [bool]", BoolArgumentType.bool()) {
+                    PortalTracer.withShaderPacks = BoolArgumentType.getBool(it, "bool")
                     0
                 }
 

@@ -192,6 +192,8 @@ class PortalControllerBlockEntity(type: BlockEntityType<*>, pos: BlockPos, state
 
     var interpolateGeometry: Boolean = false
 
+    var deepView: Boolean = false
+
     val hasFixedShape: Boolean get() = shape != null
 
     internal val isInfinite: Boolean get() = shape?.infinite == true
@@ -745,6 +747,7 @@ class PortalControllerBlockEntity(type: BlockEntityType<*>, pos: BlockPos, state
 
         if (noSelfRender) tag.putBoolean("noSelfRender", true)
         if (mobVision) tag.putBoolean("mobVision", true)
+        if (deepView) tag.putBoolean("deepView", true)
 
         if (shift != Vec3.ZERO) {
             tag.putDouble("shiftRight", shift.x)
@@ -836,6 +839,7 @@ class PortalControllerBlockEntity(type: BlockEntityType<*>, pos: BlockPos, state
 
         noSelfRender = tag.getBoolean("noSelfRender")
         mobVision = tag.getBoolean("mobVision")
+        deepView = tag.getBoolean("deepView")
 
         shift = Vec3(tag.getDouble("shiftRight"), tag.getDouble("shiftUp"), tag.getDouble("shiftFront"))
 

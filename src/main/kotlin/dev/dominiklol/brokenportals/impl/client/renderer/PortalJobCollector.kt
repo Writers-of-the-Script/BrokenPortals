@@ -498,7 +498,7 @@ internal class PortalJobCollector {
             if (screenTests && rect == null) {
                 skip(a, "outside the view's portal rect"); continue
             }
-            if (!twisted && PortalOcclusionQueries.consider(level, view, a, cull.plane, dist, rect?.clip)) {
+            if (!twisted && !view.deepView && PortalOcclusionQueries.consider(level, view, a, cull.plane, dist, rect?.clip)) {
                 skip(a, "GPU occluded"); continue
             }
             candidates += Candidate(p, cull.plane, side, dist, rect)
@@ -528,7 +528,7 @@ internal class PortalJobCollector {
             val a = p.a
             val priority = p in facing
 
-            if (!priority && regular >= MAX_JOBS_PER_VIEW) {
+            if (!priority && !view.deepView && regular >= MAX_JOBS_PER_VIEW) {
                 if (logSkips) for (r in candidates.subList(i, candidates.size)) skip(r.p.a, "over MAX_JOBS_PER_VIEW")
                 break
             }

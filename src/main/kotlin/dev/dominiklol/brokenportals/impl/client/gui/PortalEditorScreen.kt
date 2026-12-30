@@ -54,6 +54,7 @@ class PortalEditorScreen(state: PortalEditorState) : PortalTabbedScreen(Componen
     private var noSelfRender = false
     private var mobVision = false
     private var interpolateGeometry = false
+    private var deepView = false
     private var interpolationCheckbox: Checkbox? = null
 
     private var applyButton: Button? = null
@@ -124,6 +125,7 @@ class PortalEditorScreen(state: PortalEditorState) : PortalTabbedScreen(Componen
         noSelfRender = flags.noSelfRender
         mobVision = flags.mobVision
         interpolateGeometry = flags.interpolateGeometry
+        deepView = flags.deepView
 
         status = s.status
     }
@@ -349,6 +351,10 @@ class PortalEditorScreen(state: PortalEditorState) : PortalTabbedScreen(Componen
         y = row(4)
         interpolationCheckbox = addRenderableWidget(checkbox("Geometry interpolation", interpolateGeometry, left, y) { interpolateGeometry = it })
         hint("smooth rolled geometry (this entry)", left + 145, y)
+
+        y = row(5)
+        addRenderableWidget(checkbox("Deep recursion", deepView, left, y) { deepView = it })
+        hint("many portals in one view, no particles after the first", left + 120, y)
     }
 
     override fun render(g: GuiGraphics, mouseX: Int, mouseY: Int, partialTick: Float) {
@@ -498,7 +504,7 @@ class PortalEditorScreen(state: PortalEditorState) : PortalTabbedScreen(Componen
             facing,
             EditorLink(linked, linkPos.asLong(), linkDim.ifEmpty { dimension }, linkBoth, linkMode),
             EditorFlags(exitOnly, noRender, copyShape && linked, side, passThrough, roll.toFloat(), noSelfRender,
-                interpolateGeometry, mirror, mobVision, orientedCollision || obb, pitch.toFloat(), yaw.toFloat(), obb),
+                interpolateGeometry, mirror, mobVision, orientedCollision || obb, pitch.toFloat(), yaw.toFloat(), obb, deepView),
             text[PORTAL_NAME].orEmpty(),
             thickness,
         )

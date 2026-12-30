@@ -13,7 +13,7 @@ object IrisCompat {
     var maxDepthWithShaders = 12
 
     @JvmField
-    var maxFramesPerView = 4
+    var maxFramesPerView = 6
 
     @JvmField
     var realRecursionDepth = 2

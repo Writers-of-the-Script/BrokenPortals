@@ -725,6 +725,7 @@ object PortalApi {
             portal.markChanged()
             setVisible(portal, !source.noRender)
             setRenderingOptions(portal, source.noSelfRender, source.interpolateGeometry)
+            setDeepRecursion(portal, source.deepView)
             if (!backed) setPlaneOffset(portal, source.planeOffset)
             if (source.mirror) {
                 portal.mirror = source.mirror
@@ -1015,6 +1016,17 @@ object PortalApi {
         portal.level?.let(::requireServerThread)
         portal.noSelfRender = hideSelf
         portal.interpolateGeometry = interpolation
+        portal.markChanged()
+    }
+
+    /**
+     * For rooms where portals show other portals in many directions.
+     */
+    @JvmStatic
+    fun setDeepRecursion(portal: PortalControllerBlockEntity, enabled: Boolean) {
+        portal.level?.let(::requireServerThread)
+        if (portal.deepView == enabled) return
+        portal.deepView = enabled
         portal.markChanged()
     }
 

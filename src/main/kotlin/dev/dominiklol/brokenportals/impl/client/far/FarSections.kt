@@ -2,6 +2,7 @@ package dev.dominiklol.brokenportals.impl.client.far
 
 import dev.dominiklol.brokenportals.impl.client.renderer.PortalOcclusionQueries
 import dev.dominiklol.brokenportals.impl.client.renderer.PortalRenderer
+import dev.dominiklol.brokenportals.impl.client.renderer.trace.PortalTracer
 import it.unimi.dsi.fastutil.longs.Long2ObjectOpenHashMap
 import it.unimi.dsi.fastutil.longs.LongOpenHashSet
 import net.minecraft.client.Minecraft
@@ -37,6 +38,7 @@ object FarSections {
     fun onChunkData(level: ClientLevel, x: Int, z: Int) {
         PortalOcclusionQueries.invalidate(level)
         PortalRenderer.chunkChanged(level, x, z)
+        PortalTracer.columnChanged(level, x, z)
         stores[level]?.markColumnDirty(x, z)
     }
 
@@ -44,6 +46,7 @@ object FarSections {
     fun onChunkDropped(level: ClientLevel, x: Int, z: Int) {
         PortalOcclusionQueries.invalidate(level)
         PortalRenderer.chunkChanged(level, x, z)
+        PortalTracer.columnChanged(level, x, z)
         stores[level]?.dropColumn(x, z)
     }
 
@@ -80,16 +83,19 @@ object FarSections {
     @JvmStatic
     fun markDirty(level: ClientLevel, sx: Int, sy: Int, sz: Int, important: Boolean) {
         PortalOcclusionQueries.invalidate(level)
+        PortalTracer.sectionChanged(level, sx, sy, sz)
         stores[level]?.sections?.get(SectionPos.asLong(sx, sy, sz))?.isDirty = important
     }
 
     @JvmStatic
     fun markAllDirty(level: ClientLevel) {
         PortalOcclusionQueries.invalidate(level)
+        PortalTracer.allChanged(level)
         stores[level]?.sections?.values?.forEach { it.isDirty = false }
     }
 
     fun forget(level: ClientLevel) {
+        PortalTracer.forget(level)
         val s = stores.remove(level) ?: return
         for (section in s.sections.values) section.releaseBuffers()
     }

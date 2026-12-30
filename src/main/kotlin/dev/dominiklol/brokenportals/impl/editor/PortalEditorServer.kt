@@ -136,7 +136,7 @@ object PortalEditorServer {
         )
 
         val flags = EditorFlags(be.exitOnly, be.noRender, false, be.side.ordinal, be.passThrough, be.roll,
-            be.noSelfRender, be.interpolateGeometry, be.mirror, be.mobVision, be.orientedCollision, be.obbRotation.pitch, be.obbRotation.yaw, be.rotateAperture)
+            be.noSelfRender, be.interpolateGeometry, be.mirror, be.mobVision, be.orientedCollision, be.obbRotation.pitch, be.obbRotation.yaw, be.rotateAperture, be.deepView)
         val thickness = be.thicknessBox?.let { (val width, val height, val depth, val offsetRight, val offsetUp, val offsetFront) ->
             EditorThicknessBox(true, width, height, depth, offsetRight, offsetUp, offsetFront)
         } ?: EditorThicknessBox(false, shape.width, shape.height, shape.thickness)
@@ -226,6 +226,7 @@ object PortalEditorServer {
         be.noSelfRender = c.flags.noSelfRender
         be.mobVision = c.flags.mobVision
         be.interpolateGeometry = c.flags.interpolateGeometry
+        be.deepView = c.flags.deepView
 
         if (be.animating) {
             messages += StatusLine.warn("An action is animating this portal: rotation and shift weren't changed")

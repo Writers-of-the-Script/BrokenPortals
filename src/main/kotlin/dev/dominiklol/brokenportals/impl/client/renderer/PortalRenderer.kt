@@ -25,6 +25,7 @@ import dev.dominiklol.brokenportals.impl.client.crossdim.ClientDimensions
 import dev.dominiklol.brokenportals.impl.client.handling.PortalEntityCrossing
 import dev.dominiklol.brokenportals.impl.client.handling.PortalRouteClient
 import dev.dominiklol.brokenportals.impl.client.interact.PortalPick
+import dev.dominiklol.brokenportals.impl.client.renderer.trace.PortalTracer
 import dev.dominiklol.brokenportals.impl.client.terrain.PortalTerrain
 import dev.dominiklol.brokenportals.impl.client.terrain.VanillaTerrain
 import dev.dominiklol.brokenportals.impl.client.viewing.PortalViewing
@@ -215,6 +216,7 @@ object PortalRenderer {
     private const val OBLIQUE_FAR_SCALE = 16f
     private const val NDC_MARGIN = 0.03f
     private const val FOG_SAMPLE_INSET = 1.0
+    private const val IRIS_KEEP_FRAME = 0.7
 
     private val LOGGER = LogUtils.getLogger()
 
@@ -329,6 +331,9 @@ object PortalRenderer {
         internal val scale: Float = 1f,
         internal val foreign: Int = 0,
     ) {
+        internal var deepView = false
+        internal var jobs: List<Job>? = null
+        internal val traced = ArrayList<Job>()
         internal var occlusionPath: PortalOcclusionQueries.Path? = null
         internal var occlusionIris = false
         internal var occlusionEnabled = true
@@ -427,10 +432,8 @@ object PortalRenderer {
                     }
                 } else null
                 var placeholderJobs: Set<Job>? = null
+                val chosen = if (jobs == null || level == null) emptyList() else chooseIrisRoots(level, camera.position, jobs)
                 if (jobs != null && IrisCompat.portalPlaceholders) {
-                    val chosen = jobs.filterIndexed { i, job ->
-                        job.priority || i < min(maxTopPasses, IrisCompat.maxFramesPerView)
-                    }
                     val drawn = drawIrisPlaceholders(view, camera.position, null, chosen.filter { it.a?.apertureMask == null }.map { it.planeA })
                     placeholderJobs = identitySet<Job>().also { set ->
                         for (job in chosen) if (drawn.any { it === job.planeA }) set += job
@@ -444,6 +447,25 @@ object PortalRenderer {
 
         if (!nested) IrisPlaceholderDepth.clear()
         renderPass(lr, deltaTracker, camera, gameRenderer, view, projection, nested, iris = false)
+    }
+
+    private var irisRealRoots: Set<Long> = emptySet()
+    private var irisTracedRoots: Set<Job> = emptySet()
+
+    private fun chooseIrisRoots(level: ClientLevel, eye: Vec3, jobs: List<Job>): List<Job> {
+        val limit = min(maxTopPasses, IrisCompat.maxFramesPerView)
+        val traceable = identitySet<Job>()
+        jobs.filterTo(traceable) { PortalTracer.readyAtRoot(level, eye, it) }
+
+        val real = identitySet<Job>()
+        jobs.sortedBy {
+            sqrt(it.planeA.quadBox.distanceToSqr(eye)) * if (portalKey(it.a) in irisRealRoots) IRIS_KEEP_FRAME else 1.0
+        }.take(limit).filterTo(real) { it in traceable }
+        val others = jobs.filterIndexed { i, job -> job !in traceable && (job.priority || i < limit) }
+
+        irisRealRoots = (real + others).mapTo(HashSet()) { portalKey(it.a) }
+        irisTracedRoots = identitySet<Job>().also { set -> traceable.filterTo(set) { it !in real } }
+        return jobs.filter { it in traceable || it in others }
     }
 
     private fun renderPass(
@@ -467,6 +489,7 @@ object PortalRenderer {
         if (!nested) {
             PortalGpuProfiler.beginFrame(frame, profilePortalGpu)
         }
+        if (!nested) PortalTracer.beginFrame(level)
         passes = 0
         topPasses = 0
         nestedLeft = 0
@@ -545,6 +568,7 @@ object PortalRenderer {
         try {
             if (iris) {
                 IrisPortalFrames.beginBatch(mc)
+                if (!nested) PortalTracer.captureObjects(ctx)
                 val irisRoot = View(
                     cam, view, projection, IrisPortalFrames.compositeTarget(), 0, null, frustum, null, true,
                     fog = null
@@ -552,6 +576,7 @@ object PortalRenderer {
                 irisRoot.occlusionIris = true
                 renderView(ctx, irisRoot, rootJobs, placeholderJobs)
             } else {
+                if (!nested) PortalTracer.captureObjects(ctx)
                 renderView(ctx, root, rootJobs)
             }
         } finally {
@@ -743,12 +768,16 @@ object PortalRenderer {
 
     private fun <T> identitySet(): MutableSet<T> = Collections.newSetFromMap(IdentityHashMap())
 
-    private fun irisRenderedJobs(view: View, jobs: List<Job>): Set<Job> {
+    private fun irisRenderedJobs(ctx: Ctx, view: View, jobs: List<Job>): Set<Job> {
         val out = identitySet<Job>()
         var left = nestedLeft
         var priority = priorityLeft
         var frames = 0
         for (job in jobs) {
+            if (PortalTracer.ready(ctx, view, job)) {
+                if (projectFace(view, job, anySize = true) != null) out += job
+                continue
+            }
             val canCopy = view.depth >= 1 && copyable(view, job)
             if (left <= 0 && !canCopy && !(job.priority && priority > 0)) continue
             val realLevel = canCopy && shouldRenderRealRecursion(view)
@@ -758,7 +787,7 @@ object PortalRenderer {
                 continue
             }
 
-            if (frames >= IrisCompat.maxFramesPerView && !job.priority) break
+            if (frames >= IrisCompat.maxFramesPerView && !job.priority) continue
             frames++
             if (projectFace(view, job) == null) continue
             out += job
@@ -778,6 +807,12 @@ object PortalRenderer {
         for ([index, job] in jobs.withIndex()) {
             val fade = seeThroughOf(job)
             if (fade != null && abs(job.planeA.signedDistance(view.pos)) >= fade.hiddenBeyond) continue
+
+            if (view.traced.any { it === job }) continue
+            if (PortalTracer.wants(ctx, view, job) || (irisMode && view.depth == 0 && job in irisTracedRoots)) {
+                val drawn = PortalGpuProfiler.measure(PortalGpuProfiler.Stage.TRACED) { PortalTracer.draw(ctx, view, job) }
+                if (drawn) continue
+            }
 
             val sure = placeholderJobs != null && job in placeholderJobs
             val canCopy = view.depth >= 1 && copyable(view, job)
@@ -815,7 +850,7 @@ object PortalRenderer {
             if (irisMode) {
                 if (irisFrames >= IrisCompat.maxFramesPerView && !job.priority && !sure) {
                     if (jobCollector.logSkipsThisFrame) LOGGER.info("[portal] job to {} skipped: Iris frame budget", job.b.blockPos)
-                    break
+                    continue
                 }
                 irisFrames++
             }
@@ -930,12 +965,12 @@ object PortalRenderer {
         }
     }
 
-    internal fun projectFace(view: View, job: Job): ProjectedFace? {
+    internal fun projectFace(view: View, job: Job, anySize: Boolean = false): ProjectedFace? {
 
         if (job.projectedIn === view) {
             job.projectedFace?.let { face ->
                 if (debugStage <= 1) return ProjectedFace(face.polygon, null)
-                return checkFaceSize(view, job, face)
+                return if (anySize) face else checkFaceSize(view, job, face)
             }
         }
 
@@ -977,7 +1012,8 @@ object PortalRenderer {
             return null
         }
 
-        return checkFaceSize(view, job, ProjectedFace(poly, intArrayOf(sx, sy, ex, ey)))
+        val face = ProjectedFace(poly, intArrayOf(sx, sy, ex, ey))
+        return if (anySize) face else checkFaceSize(view, job, face)
     }
 
     private fun checkFaceSize(view: View, job: Job, face: ProjectedFace): ProjectedFace? {
@@ -1095,8 +1131,9 @@ object PortalRenderer {
         val nestAllowed = childForeign == 0 ||
             childForeign < (if (irisMode) min(crossDimDepth, crossDimDepthIris) else crossDimDepth)
         val chainOn = job.priority && priorityLeft > 0
+        val deepView = PortalTracer.active() && (view.deepView || job.a?.deepView == true)
         val nests = nestAllowed && view.depth + 1 < maxDepth &&
-            (nestedLeft > 0 || chainOn || (copyRecursion && (view.depth == 0 || realLevel)))
+            (nestedLeft > 0 || deepView || chainOn || (copyRecursion && (view.depth == 0 || realLevel)))
         val childView = if (nests) View(
             vPos, vView, if (irisMode) childProjection else oblique, childTarget, view.depth + 1, childRect,
             faceFrustum, job.b, unrotated, job.planeB, job, scale = childScale, foreign = childForeign
@@ -1107,11 +1144,13 @@ object PortalRenderer {
         var childRendered: Set<Job>? = null
         if (childView != null) {
             childView.occlusionPath = PortalOcclusionQueries.Path(view.occlusionPath, job.a, job.b)
+            childView.deepView = deepView
             childView.occlusionIris = irisMode
             childView.occlusionEnabled = view.occlusionEnabled && twistBounds == null &&
                 job.a?.dynamicGeometry != true && !job.b.dynamicGeometry
             childJobs = jobCollector.collectJobs(ctx.level, childView)
-            if (irisMode && IrisCompat.portalPlaceholders) childRendered = irisRenderedJobs(childView, childJobs)
+            childView.jobs = childJobs
+            if (irisMode && IrisCompat.portalPlaceholders) childRendered = irisRenderedJobs(ctx, childView, childJobs)
         }
         val previousOcclusion = pendingOcclusionView
         pendingOcclusionView = childView
@@ -1641,6 +1680,20 @@ object PortalRenderer {
             }
         }
 
+        pendingOcclusionView?.takeIf { it.deepView && it.target === target }?.let { child ->
+            child.fog = lastTerrainFog
+            for (deeper in child.jobs.orEmpty()) {
+                if (!PortalTracer.wants(ctx, child, deeper)) continue
+                if (PortalGpuProfiler.measure(PortalGpuProfiler.Stage.TRACED) { PortalTracer.draw(ctx, child, deeper) }) {
+                    child.traced += deeper
+                }
+            }
+            if (child.traced.isNotEmpty()) {
+                rebind(target, rect)
+                applyViewState(vView, oblique)
+            }
+        }
+
         val lightTexture = mc.gameRenderer.lightTexture()
         val partialTicks = ctx.deltaTracker.gameTimeDeltaTicks
         val frustum = Frustum(vView, oblique).also { it.prepare(vPos.x, vPos.y, vPos.z) }
@@ -2073,7 +2126,7 @@ object PortalRenderer {
         return out
     }
 
-    private fun <E : BlockEntity> renderBlockEntity(
+    internal fun <E : BlockEntity> renderBlockEntity(
         dispatcher: BlockEntityRenderDispatcher, be: E, level: Level, partial: Float,
         poseStack: PoseStack, buffers: MultiBufferSource,
     ) {

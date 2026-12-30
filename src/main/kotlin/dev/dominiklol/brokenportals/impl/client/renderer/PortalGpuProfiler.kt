@@ -8,7 +8,7 @@ import java.util.*
 
 internal object PortalGpuProfiler {
     enum class Stage {
-        TOTAL, REAL_VIEW, REPEATED_GEOMETRY, COMPOSITE, CAPS,
+        TOTAL, REAL_VIEW, REPEATED_GEOMETRY, TRACED, COMPOSITE, CAPS,
         IRIS_SETUP, IRIS_HISTORY, IRIS_LEVEL, IRIS_SHADOW, IRIS_DEFERRED, IRIS_COMPOSITE, IRIS_COPY_OUT,
     }
 
