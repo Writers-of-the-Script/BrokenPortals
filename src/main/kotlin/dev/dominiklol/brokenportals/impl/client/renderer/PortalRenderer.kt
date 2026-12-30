@@ -1195,7 +1195,7 @@ object PortalRenderer {
                 }
             } else try {
                 ctx.mc.profiler.push("terrain_lists")
-
+                // The views inside of this one have changed it.
                 PortalTerrain.reach = PortalTerrain.reachOf(view.depth + 1)
                 val ready = ctx.terrain.beginFace(ctx.lr, ctx.level, vPos, faceFrustum, prepared, job.planeB, twistBounds)
                 ctx.mc.profiler.pop()
@@ -2697,6 +2697,10 @@ object PortalRenderer {
 
         val out = ArrayList<Cap>()
         val pc = IntArray(3)
+        val light = OpeningLight(level, plane, ua, va, u0, u1, v0, v1) { u, v ->
+            pc[axis.ordinal] = cl.layer; pc[ua.ordinal] = u; pc[va.ordinal] = v
+            BlockPos(pc[0], pc[1], pc[2])
+        }
         for (u in u0 until u1) for (v in v0 until v1) {
             pc[axis.ordinal] = cl.layer; pc[ua.ordinal] = u; pc[va.ordinal] = v
             val p = BlockPos(pc[0], pc[1], pc[2])
@@ -2709,12 +2713,79 @@ object PortalRenderer {
             } else {
                 if (capParts(level, p, state).isEmpty()) continue
             }
-            out += Cap(p, state, cl.face, capLight(level, front, cl.face, axis))
+            out += Cap(p, state, cl.face, capLight(level, light, u, v, p, state, cl.face))
         }
         return out
     }
 
-    private fun capLight(level: ClientLevel, clipped: BlockPos, face: Direction, axis: Direction.Axis): Int {
+    private class OpeningLight(
+        private val level: ClientLevel, plane: PortalPlane, ua: Direction.Axis, va: Direction.Axis,
+        private val u0: Int, u1: Int, private val v0: Int, v1: Int, private val cell: (u: Int, v: Int) -> BlockPos,
+    ) {
+        val frame = PortalRenderer.frame
+        private val width = max(0, u1 - u0)
+        private val height = max(0, v1 - v0)
+
+        // For each spot, the index of the open spot that it gets its light from.
+        private val source = IntArray(width * height) { -1 }
+        private val lights = HashMap<Int, Int>()
+
+        init {
+            val center = plane.center
+            val open = ArrayList<Int>()
+            for (i in source.indices) {
+                val pos = pos(i)
+                if (!plane.containsLaterally(Vec3.atCenterOf(pos), 0.01)) continue
+                if (!level.getBlockState(pos).isSolidRender(level, pos)) open += i
+            }
+            open.sortBy {
+                val du = u0 + it % width + 0.5 - center.get(ua)
+                val dv = v0 + it / width + 0.5 - center.get(va)
+                du * du + dv * dv
+            }
+
+            for (i in open) source[i] = i
+            val queue = ArrayDeque(open)
+            while (queue.isNotEmpty()) {
+                val i = queue.removeFirst()
+                val x = i % width
+                val y = i / width
+                fun spread(to: Int) {
+                    if (source[to] >= 0) return
+                    source[to] = source[i]
+                    queue.addLast(to)
+                }
+                if (x > 0) spread(i - 1)
+                if (x < width - 1) spread(i + 1)
+                if (y > 0) spread(i - width)
+                if (y < height - 1) spread(i + width)
+            }
+        }
+
+        private fun pos(i: Int): BlockPos = cell(u0 + i % width, v0 + i / width)
+
+        fun at(u: Int, v: Int): Int? {
+            val x = u - u0
+            val y = v - v0
+            if (x !in 0 until width || y !in 0 until height) return null
+            val from = source[y * width + x]
+            if (from < 0) return null
+            return lights.getOrPut(from) { LevelRenderer.getLightColor(level, pos(from)) }
+        }
+    }
+
+    private data class LightKey(val level: ClientLevel, val plane: PortalPlane, val positive: Boolean)
+
+    private val openingLights = HashMap<LightKey, OpeningLight>()
+
+    private fun capLight(
+        level: ClientLevel, light: OpeningLight, u: Int, v: Int, pos: BlockPos, state: BlockState, face: Direction,
+    ): Int {
+        val packed = light.at(u, v) ?: outsideLight(level, pos.relative(face), face, face.axis)
+        return LightTexture.pack(max(LightTexture.block(packed), state.lightEmission), LightTexture.sky(packed))
+    }
+
+    private fun outsideLight(level: ClientLevel, clipped: BlockPos, face: Direction, axis: Direction.Axis): Int {
         var block = 0
         var sky = 0
         fun take(p: BlockPos) {
@@ -2771,7 +2842,6 @@ object PortalRenderer {
     private val FULL_BLOCK = AABB(0.0, 0.0, 0.0, 1.0, 1.0, 1.0)
     private val FULL_PARTS = listOf(FULL_BLOCK)
 
-    /** What the portal can cut through: a solid block, or the parts of a carpet, slab or stair. */
     private fun capParts(level: ClientLevel, pos: BlockPos, state: BlockState): List<AABB> = when {
         state.isAir || state.renderShape != RenderShape.MODEL -> emptyList()
         state.isSolidRender(level, pos) -> FULL_PARTS
@@ -2781,7 +2851,7 @@ object PortalRenderer {
 
     private fun emitCapSection(
         level: ClientLevel, pos: BlockPos, state: BlockState, section: List<Vec3>, face: Direction, normal: Vec3, inset: Double,
-        cam: Vec3, bufs: MultiBufferSource.BufferSource, pose: PoseStack, used: MutableSet<RenderType>,
+        cam: Vec3, bufs: MultiBufferSource.BufferSource, pose: PoseStack, used: MutableSet<RenderType>, light: Int,
     ) {
         if (section.size < 3) return
         // From all corners: clipping can leave some on top of each other.
@@ -2811,8 +2881,6 @@ object PortalRenderer {
         used.add(type)
 
         val consumer = bufs.getBuffer(type)
-        val light = if (state.isSolidRender(level, pos)) capLight(level, pos.relative(face), face, axis)
-        else LevelRenderer.getLightColor(level, pos)
 
         fun vertex(p: Vec3) {
             val relative = p.subtract(cam).subtract(normal.scale(inset))
@@ -2872,6 +2940,21 @@ object PortalRenderer {
         val flat = abs(normal.get(axis)) > 1.0 - 1e-9 && abs(c.get(axis) - boundary) < CAP_BOUNDARY_EPS
         val flatLayer = if (normal.get(axis) > 0.0) boundary.toInt() - 1 else boundary.toInt()
 
+        val lightKey = LightKey(level, plane, d > 0.0)
+        val light = openingLights[lightKey]?.takeIf { frame - it.frame < CAP_REFRESH_FRAMES } ?: OpeningLight(
+            level, plane, ua, va, u0, u1, v0, v1
+        ) { u, v ->
+            val spot = IntArray(3)
+            val behind = at(u + 0.5, v + 0.5) - 1e-3 * sign(normal.get(axis))
+            spot[axis.ordinal] = if (flat) flatLayer else floor(behind).toInt()
+            spot[ua.ordinal] = u
+            spot[va.ordinal] = v
+            BlockPos(spot[0], spot[1], spot[2])
+        }.also {
+            openingLights.values.removeIf { old -> frame - old.frame >= CAP_REFRESH_FRAMES }
+            openingLights[lightKey] = it
+        }
+
         for (u in u0 until u1) for (v in v0 until v1) {
             val depths = listOf(at(u.toDouble(), v.toDouble()), at(u + 1.0, v.toDouble()),
                 at(u.toDouble(), v + 1.0), at(u + 1.0, v + 1.0))
@@ -2907,7 +2990,8 @@ object PortalRenderer {
                         polygon = clip(polygon, axis, w + part.min(axis), 1.0)
                         polygon = clip(polygon, axis, w + part.max(axis), -1.0)
                     }
-                    emitCapSection(level, pos, state, polygon, face, normal, inset, cam, bufs, pose, used)
+                    emitCapSection(level, pos, state, polygon, face, normal, inset, cam, bufs, pose, used,
+                        capLight(level, light, u, v, pos, state, face))
                 }
             }
         }
@@ -2940,7 +3024,8 @@ object PortalRenderer {
             if (at <= box.min(axis) || at >= box.max(axis)) continue
             fun corner(u: Double, v: Double) = Vec3.ZERO.with(axis, at).with(ua, u).with(va, v)
             emitCapSection(level, cap.pos, cap.state, listOf(corner(box.min(ua), box.min(va)), corner(box.max(ua), box.min(va)),
-                corner(box.max(ua), box.max(va)), corner(box.min(ua), box.max(va))), cap.face, normal, inset, cam, bufs, pose, used)
+                corner(box.max(ua), box.max(va)), corner(box.min(ua), box.max(va))), cap.face, normal, inset, cam, bufs, pose, used,
+                cap.light)
         }
     }
 
