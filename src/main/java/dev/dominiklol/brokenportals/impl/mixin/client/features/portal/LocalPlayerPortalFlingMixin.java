@@ -1,7 +1,10 @@
 
 package dev.dominiklol.brokenportals.impl.mixin.client.features.portal;
 
+import com.llamalad7.mixinextras.injector.ModifyReturnValue;
+import dev.dominiklol.brokenportals.impl.phys.PortalCollision;
 import net.minecraft.client.player.LocalPlayer;
+import net.minecraft.core.BlockPos;
 import net.minecraft.network.protocol.game.ServerboundMovePlayerPacket;
 import dev.dominiklol.brokenportals.impl.phys.PortalFling;
 import dev.dominiklol.brokenportals.impl.registry.BPPackets;
@@ -24,6 +27,12 @@ public abstract class LocalPlayerPortalFlingMixin implements PortalTeleport.Clie
 
     @Unique private Vec3 bp$moveStart;
     @Unique private Level bp$moveLevel;
+
+    @ModifyReturnValue(method = "suffocatesAt", at = @At("RETURN"))
+    private boolean bp$ignoreCutBlocks(boolean suffocates, BlockPos pos) {
+        //noinspection ConstantValue
+        return suffocates && PortalCollision.stuckInColumn((LocalPlayer) (Object) this, pos);
+    }
 
     @Inject(method = "tick", at = @At("HEAD"))
     private void bp$beginPortalMove(CallbackInfo ci) {

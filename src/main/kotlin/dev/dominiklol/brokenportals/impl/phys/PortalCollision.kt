@@ -40,6 +40,8 @@ object PortalCollision {
 
     private const val STUCK_DEPTH = 0.5
 
+    private const val PUSH_TOLERANCE = 1.0e-3
+
     private const val RAY_EPS = 1.0e-4
     private const val RAY_SLACK = 0.5
 
@@ -594,9 +596,11 @@ object PortalCollision {
         var motion: Motion? = null
         var result = shape
         for (o in openings) {
-            // An unmounted custom cut is independent of the visible aperture and eye side.
+            // An unmounted custom cut can be larger than the aperture, but only opens for what goes through the portal.
             if (o.fixedBounds != null) {
                 if (!o.fixedBounds.intersects(query) || !o.routedFor(entity)) continue
+                val m = motion ?: Motion.of(entity, query).also { motion = it }
+                if (!passingThrough(o, m) && !alreadyInside(m, pos, shape)) continue
                 result = fixedCustomShape(o, pos, result, query, entity)
                 if (result.isEmpty) return result
                 continue
@@ -636,6 +640,30 @@ object PortalCollision {
             if (result.isEmpty) return result
         }
         return result
+    }
+
+    @JvmStatic
+    fun stuckInColumn(player: Player, pos: BlockPos): Boolean {
+        val level = player.level()
+        if (localOpenings(level).isEmpty()) return true
+        val body = player.boundingBox.deflate(PUSH_TOLERANCE)
+        val x = pos.x.toDouble()
+        val z = pos.z.toDouble()
+        val column = AABB(x, body.minY, z, x + 1.0, body.maxY, z + 1.0)
+        if (!body.intersects(column)) return true
+        return level.collidesWithSuffocatingBlock(player, body.intersect(column))
+    }
+
+    private fun passingThrough(o: Opening, m: Motion): Boolean {
+        val inLine = o.surface.containsLaterally(m.own.center, CENTER_TOLERANCE) ||
+            o.surface.containsLaterally(m.old.center, CENTER_TOLERANCE) ||
+            o.surface.containsLaterally(m.path.center, CENTER_TOLERANCE)
+        return inLine && m.eyes.any { o.portal.acceptsFrom(it, CLOSED_SIDE_TOLERANCE) }
+    }
+
+    private fun alreadyInside(m: Motion, pos: BlockPos, shape: VoxelShape): Boolean {
+        val body = m.own.deflate(PUSH_TOLERANCE)
+        return shape.toAabbs().any { it.move(pos).intersects(body) }
     }
 
     private fun fixedCustomShape(
@@ -718,12 +746,25 @@ object PortalCollision {
             if (!o.surface.oriented && o.customCut == null && !o.behindPlane(pos)) continue
             val cut = rayCut(o, from, to) ?: continue
             if (!o.routedFor(entity)) continue
+            if (o.fixedBounds != null && !aimedThrough(o, from, to) && !startsInside(from, pos, shape)) continue
             result = subtract(result, cut, pos)
             if (result.isEmpty) return result
         }
 
         return result
     }
+
+    private fun aimedThrough(o: Opening, from: Vec3, to: Vec3): Boolean {
+        val travel = to.subtract(from)
+        val speed = travel.dot(o.surface.normal)
+        if (abs(speed) < 1e-12) return false
+        val t = -o.surface.signedDistance(from) / speed
+        if (!o.surface.containsLaterally(from.add(travel.scale(t)))) return false
+        return t <= 0.0 || o.portal.acceptsFrom(from, RAY_EPS)
+    }
+
+    private fun startsInside(from: Vec3, pos: BlockPos, shape: VoxelShape): Boolean =
+        shape.toAabbs().any { it.move(pos).contains(from) }
 
     private fun rayCut(o: Opening, from: Vec3, to: Vec3): AABB? {
         val rayBox = AABB(from, to)
@@ -886,4 +927,3 @@ object PortalCollision {
         return true
     }
 }
-

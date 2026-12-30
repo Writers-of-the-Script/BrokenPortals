@@ -33,8 +33,8 @@ internal class PortalBuilderScreen(
     override fun clientStatus() = buildList {
         add(StatusLine.ok("Current mode: ${current.label}"))
         add(StatusLine.info(current.hint))
-        pendingPair?.let {
-            add(StatusLine.info("First portal: ${it.pos.toShortString()} in ${it.dim}"))
+        pendingPair?.let { (val pos, val dim) ->
+            add(StatusLine.info("First portal: ${pos.toShortString()} in $dim"))
             add(StatusLine.info("Clearing the selection leaves the first portal in place."))
         }
     }
