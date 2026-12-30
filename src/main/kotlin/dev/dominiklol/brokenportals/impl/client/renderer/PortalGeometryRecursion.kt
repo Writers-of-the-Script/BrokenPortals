@@ -396,17 +396,21 @@ private fun PortalRenderer.drawRepeatLayers(
         }
         val layerFog = layerFogs(ctx, view, job, plan)
 
-        val picture = plan.picture?.takeIf {
+        val picture = if (irisMode) plan.picture?.let { irisPicture(ctx, view, job, it, view.depth + layers.size + 1, fog) }
+        else plan.picture?.takeIf {
             drawPicture(ctx, view, job, it, view.depth + layers.size, layers.size, plan.tail, target, shared, recursive, fog,
                 fogColor, layerFog?.lastOrNull())
         }?.let { PortalEndImage.copyOf(target, it.rect) }
         if (plan.picture != null) {
             target.bindWrite(true)
+            GL11.glEnable(GL11.GL_STENCIL_TEST)
+            RenderSystem.enableDepthTest()
             applyScissor(layers.first().rect)
             clearLayers(fogColor)
             RenderSystem.setShaderFogStart(view.fog?.start ?: fog.start)
             RenderSystem.setShaderFogEnd(view.fog?.end ?: fog.end)
         }
+
 
         fun maskFor(index: Int): PortalMaskProjection? {
             if (index == 0) return PortalMaskProjection.of(view, job)
@@ -520,9 +524,9 @@ private const val PICTURE_SCALE = 4f
 private const val PICTURE_MIN_PIXELS = 64f
 
 private fun PortalRenderer.withPicture(ctx: Ctx, view: View, job: Job, plan: RepeatPlan): RepeatPlan {
-    if (job.a?.noFog != true || irisMode || plan.tail == null) return plan
-    val last = plan.layers.last()
-    val room = pictureRoom(ctx, view.target, job, last.eye, last.rotation, last.projection, last.opening) ?: return plan
+    if (job.a?.noFog != true || plan.tail == null) return plan
+    (val eye, val rotation, val projection, val opening) = plan.layers.last()
+    val room = pictureRoom(ctx, view.target, job, eye, rotation, projection, opening) ?: return plan
     return RepeatPlan(plan.layers, plan.tail, room)
 }
 
@@ -549,21 +553,23 @@ private fun PortalRenderer.pictureRoom(
 }
 
 private const val MAX_END_ROOMS = 8
+private const val MAX_IRIS_END_ROOMS = 2
 private var endRoomsFrame = -1
 private var endRooms = 0
 
 internal fun PortalRenderer.closeWithRoom(ctx: Ctx, view: View, job: Job, opening: List<Vector3f>): Boolean {
     val entry = job.a ?: return false
-    if (!entry.noFog || entry.isInfinite || irisMode || job.mirror || job.world != null || ctx.world != null ||
+    if (!entry.noFog || entry.isInfinite || job.mirror || job.world != null || ctx.world != null ||
         view.foreign != 0 || debugStage < 4 || opening.size < 3 || !samePortal(entry, view.via?.a) ||
         geometryTwist(job) != null || stencilPassActive || ImmPtlCompat.isRenderingPortal()) return false
     if (endRoomsFrame != frame) {
         endRoomsFrame = frame
         endRooms = 0
     }
-    if (endRooms >= MAX_END_ROOMS) return false
+    if (endRooms >= if (irisMode) MAX_IRIS_END_ROOMS else MAX_END_ROOMS) return false
     val room = pictureRoom(ctx, view.target, job, view.pos, view.view, view.projection, opening) ?: return false
-    val target = PortalStencilTarget.repeatTarget(view.target.width, view.target.height) ?: return false
+    val target = if (irisMode) null
+    else PortalStencilTarget.repeatTarget(view.target.width, view.target.height) ?: return false
     endRooms++
 
     val recursive = PortalTerrain.RecursivePass(job.planeB, ctx.baseProjection, -1f, 1f, -1f, 1f)
@@ -577,7 +583,8 @@ internal fun PortalRenderer.closeWithRoom(ctx: Ctx, view: View, job: Job, openin
     ctx.mc.profiler.push("portal_end_room")
     stencilPassActive = true
     try {
-        IrisCompat.withLevelPipeline(ctx.lr) {
+        if (target == null) image = irisPicture(ctx, view, job, room, view.depth + 1, fog)
+        else IrisCompat.withLevelPipeline(ctx.lr) {
             target.bindWrite(true)
             GL11.glEnable(GL11.GL_STENCIL_TEST)
             RenderSystem.enableDepthTest()
@@ -702,24 +709,47 @@ private fun PortalRenderer.drawPicture(
         if (!shared) ctx.terrain.endFace(ctx.lr)
     }
 
+    return markHoles(view, job, room, target, fog)
+}
+
+private fun PortalRenderer.markHoles(view: View, job: Job, room: RepeatLayer, target: TextureTarget, fog: Fog): Boolean {
     target.bindWrite(false)
     applyScissor(room.rect)
     RenderSystem.colorMask(false, false, false, true)
     GL11.glClearColor(0f, 0f, 0f, 1f)
     GL11.glClear(GL11.GL_COLOR_BUFFER_BIT)
-    val next = projectQuad(openCorners(job.a, job.planeA, p), p, rotation, projection, true)
+    val next = projectQuad(openCorners(job.a, job.planeA, room.eye), room.eye, room.rotation, room.projection, true)
     if (next != null) {
         RenderSystem.disableCull()
         RenderSystem.disableBlend()
         RenderSystem.enableDepthTest()
         RenderSystem.depthMask(false)
         RenderSystem.depthFunc(GL11.GL_LEQUAL)
-        repeatPolygon(wallDepthPoly(next, wallDepthCorrection(job.planeA, p, Matrix4f(projection).mul(rotation),
+        repeatPolygon(wallDepthPoly(next, wallDepthCorrection(job.planeA, room.eye, Matrix4f(room.projection).mul(room.rotation),
             target.width, target.height, wallBacking(job, view.pos))), false, null, fog.color, alpha = 0f)
     }
     RenderSystem.colorMask(true, true, true, true)
     RenderSystem.depthMask(true)
     return next != null
+}
+
+private fun PortalRenderer.irisPicture(ctx: Ctx, view: View, job: Job, room: RepeatLayer, depth: Int, fog: Fog): RenderTarget? {
+    GL11.glDisable(GL11.GL_STENCIL_TEST)
+
+    RenderSystem.colorMask(true, true, true, true)
+    RenderSystem.depthMask(true)
+
+    val out = targetFor(view.depth + 1, view.target, 1f)
+
+    withCameraAt(ctx.camera, room.eye, room.rotation) {
+        irisDestinationBody(ctx.withBaseProjection(room.projection), out, room.eye, room.rotation, job, depth,
+            stencilCopy = true, portalRect = room.rect)
+    }
+
+    if (out.width != view.target.width || out.height != view.target.height) return null
+    if (!IrisPortalFrames.hasDepth || !markHoles(view, job, room, out, fog)) return null
+
+    return PortalEndImage.copyOf(out, room.rect)
 }
 
 private fun PortalRenderer.drawLayerParticles(ctx: Ctx, job: Job, layer: RepeatLayer, target: TextureTarget) {
@@ -793,8 +823,11 @@ private fun PortalRenderer.drawLayerOpaque(
 
 private fun PortalRenderer.resetLayerDrawState(ctx: Ctx, layer: RepeatLayer, target: TextureTarget) {
     target.bindWrite(false)
+
     applyScissor(layer.rect)
+
     applyViewState(layer.rotation, layer.projection)
+
     RenderSystem.disableBlend()
     RenderSystem.defaultBlendFunc()
     RenderSystem.enableCull()
@@ -802,6 +835,7 @@ private fun PortalRenderer.resetLayerDrawState(ctx: Ctx, layer: RepeatLayer, tar
     RenderSystem.colorMask(true, true, true, true)
     RenderSystem.disablePolygonOffset()
     RenderSystem.setShaderColor(1f, 1f, 1f, 1f)
+
     if (ctx.level.effects().constantAmbientLight()) Lighting.setupNetherLevel() else Lighting.setupLevel()
 
     val active = GlStateManager._getActiveTexture()

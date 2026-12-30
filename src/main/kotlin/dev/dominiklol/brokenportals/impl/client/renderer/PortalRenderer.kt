@@ -209,6 +209,8 @@ object PortalRenderer {
     private const val WALL_PLANE_EPS = 1e-5
     private const val WALL_DEPTH_OUTSET = 1.0 / 512.0
     private const val WALL_BACKED_OUTSET = 1.0 / 128.0
+    // The outset can cover a strip of things that touch the portal, so it stays small. Right at the plane, a share of the
+    // distance is less than the depth rounding, and the wall behind the portal would show, so there is a minimum.
     private const val WALL_OUTSET_MIN = 1.0 / 1024.0
     private const val WALL_OUTSET_PER_BLOCK = 1.0 / 4096.0
     private const val WALL_DEPTH_NDC_MARGIN = 2e-7
@@ -333,8 +335,10 @@ object PortalRenderer {
         internal val scale: Float = 1f,
         internal val foreign: Int = 0,
     ) {
+        /** Set once the view went through a portal with deep recursion on: everything behind it is traced. */
         internal var deepView = false
         internal var jobs: List<Job>? = null
+        /** Jobs that were already traced, before this view's glass and water were drawn over them. */
         internal val traced = ArrayList<Job>()
         internal var occlusionPath: PortalOcclusionQueries.Path? = null
         internal var occlusionIris = false
@@ -454,6 +458,10 @@ object PortalRenderer {
     private var irisRealRoots: Set<Long> = emptySet()
     private var irisTracedRoots: Set<Job> = emptySet()
 
+    /**
+     * Only a few portals can get their own Iris frame. Portals with deep recursion are traced when there are more,
+     * and the closest ones keep their frame until another portal is clearly closer.
+     */
     private fun chooseIrisRoots(level: ClientLevel, eye: Vec3, jobs: List<Job>): List<Job> {
         val limit = min(maxTopPasses, IrisCompat.maxFramesPerView)
         val traceable = identitySet<Job>()
@@ -859,6 +867,7 @@ object PortalRenderer {
 
             val face = projectFace(view, job)
             if (face == null) {
+                // Too small for a view of its own, which would leave a hole at the end of the recursion.
                 if (canCopy && job.a?.noFog == true) fillOpening(ctx, view, job, anySize = true)
                 continue
             }
@@ -1212,7 +1221,7 @@ object PortalRenderer {
             childTarget.bindWrite(true)
         } else if (view.depth + 1 >= maxDepth) {
 
-            closeFinalOpening(ctx, job, vPos, vView, oblique, childTarget, childRect, faceFrustum)
+            closeFinalOpening(ctx, job, vPos, vView, if (irisMode) childProjection else oblique, childTarget, childRect, faceFrustum)
         }
 
         if (job.a?.noFog == true && !job.mirror) {
@@ -1265,9 +1274,14 @@ object PortalRenderer {
     @JvmField
     var recursionFog = true
 
+    /**
+     * Portals without recursion fog end in a picture of the recursion. This is where it is taken, from 0, the first
+     * opening, to 1, the last one. Deeper fits better to what is around it.
+     */
     @JvmField
     var endImageDepth = 0.5f
 
+    /** Without recursion fog, rooms at least this large on the screen get entities and particles at any depth. */
     @JvmField
     var detailPixels = 48f
 
@@ -1338,6 +1352,7 @@ object PortalRenderer {
         return tunnelFog(depth, near, far - near, vStart, vEnd, loaded, s, e)
     }
 
+    /** For recursions that end in real views, [depth] levels deep. False if fog has to do for now. */
     internal fun fillWithImage(
         portal: PortalControllerBlockEntity?, depth: Int, poly: List<Vector3f>, target: RenderTarget,
         eye: Vec3, view: Matrix4f, projection: Matrix4f,
@@ -1348,6 +1363,7 @@ object PortalRenderer {
         return withImageState { PortalEndImage.fill(portal, depth, poly, to, target, frame, mask) }
     }
 
+    /** Draws only where nothing is in front, and keeps alpha. */
     internal inline fun withImageState(draw: () -> Boolean): Boolean {
         RenderSystem.enableDepthTest()
         RenderSystem.depthFunc(GL11.GL_LEQUAL)
@@ -1369,8 +1385,8 @@ object PortalRenderer {
         ctx: Ctx, job: Job, vPos: Vec3, vView: Matrix4f, projection: Matrix4f, target: TextureTarget,
         rect: IntArray, frustum: Frustum,
     ) {
-        if (!recursionFog || irisMode || job.world != null || job.mirror || geometryTwist(job) != null) return
-        val color = (lastTerrainFog ?: frameFog)?.color ?: return
+        if (!recursionFog || (irisMode && job.a?.noFog != true) || job.world != null || job.mirror || geometryTwist(job) != null) return
+        val color = (lastTerrainFog ?: frameFog)?.color ?: if (irisMode) Fog.capture().color else return
         val pv = Matrix4f(projection).mul(vView)
 
         for (p in pairs(ctx.level)) {
@@ -1387,7 +1403,7 @@ object PortalRenderer {
                 last.fog = lastTerrainFog
                 if (closeWithRoom(ctx, last, job, filled)) continue
             }
-            if (fillWithImage(p.a, maxDepth, filled, target, vPos, vView, projection)) continue
+            if (fillWithImage(p.a, maxDepth, filled, target, vPos, vView, projection) || irisMode) continue
             withIdentityModelView {
 
                 setProjection(Matrix4f())
@@ -1737,6 +1753,7 @@ object PortalRenderer {
             }
         }
 
+        // Glass and water write depth, so portals behind them have to be drawn first.
         pendingOcclusionView?.takeIf { it.deepView && it.target === target }?.let { child ->
             child.fog = lastTerrainFog
             for (deeper in child.jobs.orEmpty()) {
@@ -2314,6 +2331,7 @@ object PortalRenderer {
         var v1 = ceil(box.max(va) - CAP_BOUNDARY_EPS).toInt()
         if (u1 - u0 > OPEN_MAX_SIDE || v1 - v0 > OPEN_MAX_SIDE) return plane.corners
 
+        // From inside of a block, its faces aren't there to cover the portal.
         val head = BlockPos.containing(eye)
         if (level.getBlockState(head).isSolidRender(level, head)) return plane.corners
 
@@ -2686,7 +2704,7 @@ object PortalRenderer {
             if (cl.onBoundary) {
                 if (Block.shouldRenderFace(state, level, p, cl.face, front)) continue
             } else {
-                if (!state.isSolidRender(level, p)) continue
+                if (capParts(level, p, state).isEmpty()) continue
             }
             out += Cap(p, state, cl.face, capLight(level, front, cl.face, axis))
         }
@@ -2747,6 +2765,68 @@ object PortalRenderer {
         }
     }
 
+    private val FULL_BLOCK = AABB(0.0, 0.0, 0.0, 1.0, 1.0, 1.0)
+    private val FULL_PARTS = listOf(FULL_BLOCK)
+
+    /** What the portal can cut through: a solid block, or the parts of a carpet, slab or stair. */
+    private fun capParts(level: ClientLevel, pos: BlockPos, state: BlockState): List<AABB> = when {
+        state.isAir || state.renderShape != RenderShape.MODEL -> emptyList()
+        state.isSolidRender(level, pos) -> FULL_PARTS
+        state.canOcclude() -> state.getShape(level, pos).toAabbs()
+        else -> emptyList()
+    }
+
+    private fun emitCapSection(
+        level: ClientLevel, pos: BlockPos, state: BlockState, section: List<Vec3>, face: Direction, normal: Vec3, inset: Double,
+        cam: Vec3, bufs: MultiBufferSource.BufferSource, pose: PoseStack, used: MutableSet<RenderType>,
+    ) {
+        if (section.size < 3) return
+        // From all corners: clipping can leave some on top of each other.
+        var area = Vec3.ZERO
+        for (i in 1 until section.lastIndex) {
+            area = area.add(section[i].subtract(section[0]).cross(section[i + 1].subtract(section[0])))
+        }
+        if (area.lengthSqr() < 1e-16) return
+        val polygon = if (area.dot(normal) < 0.0) section.asReversed() else section
+
+        val axis = face.axis
+        val [ua, va] = OTHER_AXES.getValue(axis)
+        val mc = Minecraft.getInstance()
+        val model = mc.blockRenderer.getBlockModel(state)
+
+        capRandom.setSeed(state.getSeed(pos))
+
+        val quad = model.getQuads(state, face, capRandom).firstOrNull()
+        val sprite = quad?.sprite ?: model.particleIcon
+        val tint = if (quad?.isTinted == true) mc.blockColors.getColor(state, level, pos, quad.tintIndex) else -1
+        val shade = level.getShade(face, true)
+        val red = (tint shr 16 and 255) / 255f * shade
+        val green = (tint shr 8 and 255) / 255f * shade
+        val blue = (tint and 255) / 255f * shade
+        val type = capRenderType(state)
+
+        used.add(type)
+
+        val consumer = bufs.getBuffer(type)
+        val light = if (state.isSolidRender(level, pos)) capLight(level, pos.relative(face), face, axis)
+        else LevelRenderer.getLightColor(level, pos)
+
+        fun vertex(p: Vec3) {
+            val relative = p.subtract(cam).subtract(normal.scale(inset))
+            val su = (p.get(ua) - pos.get(ua)).toFloat().coerceIn(0f, 1f)
+            val sv = (p.get(va) - pos.get(va)).toFloat().coerceIn(0f, 1f)
+            consumer.addVertex(pose.last(), relative.x.toFloat(), relative.y.toFloat(), relative.z.toFloat())
+                .setColor(red, green, blue, 1f)
+                .setUv(sprite.u0 + (sprite.u1 - sprite.u0) * su, sprite.v0 + (sprite.v1 - sprite.v0) * sv)
+                .setOverlay(OverlayTexture.NO_OVERLAY).setLight(light)
+                .setNormal(pose.last(), normal.x.toFloat(), normal.y.toFloat(), normal.z.toFloat())
+        }
+
+        for (i in 1 until polygon.lastIndex) {
+            vertex(polygon[0]); vertex(polygon[i]); vertex(polygon[i + 1]); vertex(polygon[i + 1])
+        }
+    }
+
     private fun emitOrientedCaps(
         level: ClientLevel, plane: PortalPlane, cam: Vec3,
         bufs: MultiBufferSource.BufferSource, pose: PoseStack,
@@ -2762,7 +2842,6 @@ object PortalRenderer {
         val u1 = min(ceil(box.max(ua)).toInt(), u0 + CAP_MAX_SIDE)
         val v0 = floor(box.min(va)).toInt()
         val v1 = min(ceil(box.max(va)).toInt(), v0 + CAP_MAX_SIDE)
-        val mc = Minecraft.getInstance()
         val used = HashSet<RenderType>()
         val inset = max(CAP_CLIP_INSET, abs(d) * CAP_CLIP_INSET_PER_BLOCK)
         val c = plane.center
@@ -2784,11 +2863,17 @@ object PortalRenderer {
             return result
         }
 
+        // Moving portals end up a rounding error away from the block face they stop at. Clipping there would drop random
+        // parts of the caps, so the layer of blocks behind the plane is chosen directly.
+        val boundary = round(c.get(axis))
+        val flat = abs(normal.get(axis)) > 1.0 - 1e-9 && abs(c.get(axis) - boundary) < CAP_BOUNDARY_EPS
+        val flatLayer = if (normal.get(axis) > 0.0) boundary.toInt() - 1 else boundary.toInt()
+
         for (u in u0 until u1) for (v in v0 until v1) {
             val depths = listOf(at(u.toDouble(), v.toDouble()), at(u + 1.0, v.toDouble()),
                 at(u.toDouble(), v + 1.0), at(u + 1.0, v + 1.0))
-            val first = floor(depths.min() - CAP_BOUNDARY_EPS).toInt()
-            val last = floor(depths.max() + CAP_BOUNDARY_EPS).toInt()
+            val first = if (flat) flatLayer else floor(depths.min() - CAP_BOUNDARY_EPS).toInt()
+            val last = if (flat) flatLayer else floor(depths.max() + CAP_BOUNDARY_EPS).toInt()
             coordinates[ua.ordinal] = u
             coordinates[va.ordinal] = v
             var tile = clip(plane.corners, ua, u.toDouble(), 1.0)
@@ -2803,51 +2888,23 @@ object PortalRenderer {
                 val pos = BlockPos(coordinates[0], coordinates[1], coordinates[2])
                 val state = level.getBlockState(pos)
 
-                if (!state.isSolidRender(level, pos) || state.renderShape != RenderShape.MODEL) continue
-
-                var polygon = clip(tile, axis, w.toDouble(), 1.0)
-                polygon = clip(polygon, axis, w + 1.0, -1.0)
-
-                if (polygon.size < 3) continue
-
-                if (plane.signedDistance(pos.center) * sign(d) > 0.0 &&
-                    abs(normal.get(axis)) > 1.0 - 1e-9 &&
-                    abs(c.get(axis) - round(c.get(axis))) < CAP_BOUNDARY_EPS) continue
-
-                val model = mc.blockRenderer.getBlockModel(state)
-
-                capRandom.setSeed(state.getSeed(pos))
-
-                val quad = model.getQuads(state, face, capRandom).firstOrNull()
-                val sprite = quad?.sprite ?: model.particleIcon
-                val tint = if (quad?.isTinted == true) mc.blockColors.getColor(state, level, pos, quad.tintIndex) else -1
-                val shade = level.getShade(face, true)
-                val red = (tint shr 16 and 255) / 255f * shade
-                val green = (tint shr 8 and 255) / 255f * shade
-                val blue = (tint and 255) / 255f * shade
-                val type = capRenderType(state)
-
-                used.add(type)
-
-                val consumer = bufs.getBuffer(type)
-                val light = capLight(level, pos.relative(face), face, axis)
-
-                if (polygon[1].subtract(polygon[0]).cross(polygon[2].subtract(polygon[0])).dot(normal) < 0.0)
-                    polygon = polygon.asReversed()
-
-                fun vertex(p: Vec3) {
-                    val relative = p.subtract(cam).subtract(normal.scale(inset))
-                    val su = (p.get(ua) - u).toFloat().coerceIn(0f, 1f)
-                    val sv = (p.get(va) - v).toFloat().coerceIn(0f, 1f)
-                    consumer.addVertex(pose.last(), relative.x.toFloat(), relative.y.toFloat(), relative.z.toFloat())
-                        .setColor(red, green, blue, 1f)
-                        .setUv(sprite.u0 + (sprite.u1 - sprite.u0) * su, sprite.v0 + (sprite.v1 - sprite.v0) * sv)
-                        .setOverlay(OverlayTexture.NO_OVERLAY).setLight(light)
-                        .setNormal(pose.last(), normal.x.toFloat(), normal.y.toFloat(), normal.z.toFloat())
-                }
-
-                for (i in 1 until polygon.lastIndex) {
-                    vertex(polygon[0]); vertex(polygon[i]); vertex(polygon[i + 1]); vertex(polygon[i + 1])
+                for (part in capParts(level, pos, state)) {
+                    var polygon = tile
+                    if (part !== FULL_BLOCK) {
+                        polygon = clip(polygon, ua, u + part.min(ua), 1.0)
+                        polygon = clip(polygon, ua, u + part.max(ua), -1.0)
+                        polygon = clip(polygon, va, v + part.min(va), 1.0)
+                        polygon = clip(polygon, va, v + part.max(va), -1.0)
+                    }
+                    if (flat) {
+                        val touches = if (normal.get(axis) > 0.0) part.max(axis) > 1.0 - CAP_BOUNDARY_EPS
+                        else part.min(axis) < CAP_BOUNDARY_EPS
+                        if (!touches) continue
+                    } else {
+                        polygon = clip(polygon, axis, w + part.min(axis), 1.0)
+                        polygon = clip(polygon, axis, w + part.max(axis), -1.0)
+                    }
+                    emitCapSection(level, pos, state, polygon, face, normal, inset, cam, bufs, pose, used)
                 }
             }
         }
@@ -2864,6 +2921,23 @@ object PortalRenderer {
                 RenderSystem.polygonOffset(0f, 0f)
                 RenderSystem.disablePolygonOffset()
             }
+        }
+    }
+
+    private fun emitPartialCap(
+        level: ClientLevel, plane: PortalPlane, cap: Cap, inset: Double, cam: Vec3,
+        bufs: MultiBufferSource.BufferSource, pose: PoseStack, used: MutableSet<RenderType>,
+    ) {
+        val axis = cap.face.axis
+        val [ua, va] = OTHER_AXES.getValue(axis)
+        val at = plane.center.get(axis)
+        val normal = Vec3(cap.face.stepX.toDouble(), cap.face.stepY.toDouble(), cap.face.stepZ.toDouble())
+        for (part in capParts(level, cap.pos, cap.state)) {
+            val box = part.move(cap.pos)
+            if (at <= box.min(axis) || at >= box.max(axis)) continue
+            fun corner(u: Double, v: Double) = Vec3.ZERO.with(axis, at).with(ua, u).with(va, v)
+            emitCapSection(level, cap.pos, cap.state, listOf(corner(box.min(ua), box.min(va)), corner(box.max(ua), box.min(va)),
+                corner(box.max(ua), box.max(va)), corner(box.min(ua), box.max(va))), cap.face, normal, inset, cam, bufs, pose, used)
         }
     }
 
@@ -2901,6 +2975,11 @@ object PortalRenderer {
         for (cap in caps) {
             if (level.getBlockState(cap.pos) != cap.state) continue
             if (cl.onBoundary && Block.shouldRenderFace(cap.state, level, cap.pos, cap.face, cap.pos.relative(cap.face))) continue
+
+            if (!cl.onBoundary && !cap.state.isSolidRender(level, cap.pos)) {
+                emitPartialCap(level, plane, cap, inset, cam, bufs, pose, used)
+                continue
+            }
 
             val model = mc.blockRenderer.getBlockModel(cap.state)
             capRandom.setSeed(cap.state.getSeed(cap.pos))
