@@ -103,8 +103,12 @@ internal object PortalTracer {
     private const val MAX_SCENES = 4
     private const val MIN_MARGIN = 10
     private const val UNUSED_FRAMES = 1200
+    private const val UNUSED_ROOT_FRAMES = 600
     private const val FAILED_COOLDOWN_MILLIS = 10_000L
     private const val FAR_FOG = 1e7f
+
+    private val REACHES = doubleArrayOf(40.0, 16.0, 4.0)
+    private val MARGINS = intArrayOf(28, 16, MIN_MARGIN)
 
     private val logger = LogUtils.getLogger()
     private val scenes = ArrayList<Scene>()
@@ -117,8 +121,11 @@ internal object PortalTracer {
 
     private data class Exit(val portal: Long, val side: Int)
 
+    private var miss = ""
+
     private class Scene(val level: ClientLevel) {
         val roots = LinkedHashMap<Exit, PortalControllerBlockEntity>()
+        val rootUsed = HashMap<Exit, Int>()
         var gpu: GpuScene? = null
         var build: Build? = null
         var dirty = true
@@ -126,6 +133,29 @@ internal object PortalTracer {
         var finishedAt = 0L
         var lastUsed = 0
         var checkedPairs: List<PairInfo>? = null
+
+        var shrink = 0
+
+        fun refreshRoots() {
+            for ([exit, portal] in roots.entries.toList()) {
+                if (!portal.isRemoved) continue
+                val current = level.getBlockEntity(BlockPos.of(exit.portal)) as? PortalControllerBlockEntity
+                if (current == null) roots.remove(exit) else roots[exit] = current
+            }
+        }
+
+        fun dropOldRoots() {
+            val old = roots.keys.filter { frame - (rootUsed[it] ?: 0) > UNUSED_ROOT_FRAMES }
+            if (old.isEmpty() || old.size == roots.size) return
+            roots.keys.removeAll(old.toSet())
+            rootUsed.keys.retainAll(roots.keys)
+            if (shrink > 0) shrink--
+        }
+
+        fun covers(p: Vec3): Boolean {
+            val gpu = gpu ?: return roots.values.any { it.portalPlane.quadBox.inflate(REACHES[1]).contains(p) }
+            return gpu.regions.any { it.depthOf(p.x, p.y, p.z) > MIN_MARGIN * 0.5 }
+        }
 
         fun close() {
             gpu?.close()
@@ -148,7 +178,7 @@ internal object PortalTracer {
         }
 
         val now = Util.getMillis()
-        for (scene in scenes) {
+        for (scene in scenes.sortedBy { it.gpu != null }) {
             if (frame - scene.lastUsed > 2) continue
             checkLinks(scene)
 
@@ -156,9 +186,12 @@ internal object PortalTracer {
             if (build == null) {
                 val cooldown = if (scene.failed) FAILED_COOLDOWN_MILLIS else rebuildCooldownMillis
                 if (!scene.dirty || now - scene.finishedAt < cooldown) continue
+                scene.refreshRoots()
+                scene.dropOldRoots()
+                if (scene.roots.isEmpty()) continue
                 scene.dirty = false
                 scene.failed = false
-                build = Build(scene.level, LinkedHashMap(scene.roots))
+                build = Build(scene.level, LinkedHashMap(scene.roots), scene.shrink)
                 scene.build = build
             }
 
@@ -169,14 +202,19 @@ internal object PortalTracer {
 
                 val next = build.finish()
 
-                scene.gpu?.close()
-                scene.gpu = next
-
-                if (next == null) scene.failed = true
+                if (next != null) {
+                    scene.gpu?.close()
+                    scene.gpu = next
+                } else if (scene.shrink < REACHES.lastIndex) {
+                    scene.shrink++
+                    scene.dirty = true
+                    logger.info("[portal] deep view is too big, trying a smaller area ({} of {})", scene.shrink, REACHES.lastIndex)
+                } else {
+                    scene.failed = true
+                    logger.warn("[portal] deep view is too big even for the smallest area, keeping the last one")
+                }
             } catch (e: Exception) {
                 logger.error("[portal] could not prepare the deep view", e)
-                scene.gpu?.close()
-                scene.gpu = null
                 scene.failed = true
             }
 
@@ -191,7 +229,7 @@ internal object PortalTracer {
         if (pairs === scene.checkedPairs) return
         scene.checkedPairs = pairs
         val gpu = scene.gpu ?: return
-        if (links(discover(pairs, scene.roots.values)) != gpu.links) scene.dirty = true
+        if (links(discover(pairs, scene.roots.values, REACHES[scene.shrink])) != gpu.links) scene.dirty = true
     }
 
     fun sectionChanged(level: ClientLevel, sx: Int, sy: Int, sz: Int) {
@@ -265,7 +303,13 @@ internal object PortalTracer {
     }
 
     fun draw(ctx: Ctx, view: View, job: Job): Boolean {
-        val gpu = gpuFor(ctx.level, view.pos, job) ?: return false
+        val gpu = gpuFor(ctx.level, view.pos, job)
+        if (gpu == null) {
+            if (PortalRenderer.debugSkips && frame % 100 == 0) logger.info(
+                "[portal] job to {} at depth {} not traced: {}", job.b.blockPos.toShortString(), view.depth, miss
+            )
+            return false
+        }
         val region = gpu.regionOf(job.planeB.center)
 
         val face = PortalRenderer.projectFace(view, job, anySize = true) ?: return true
@@ -303,9 +347,30 @@ internal object PortalTracer {
     private fun gpuFor(level: ClientLevel, eye: Vec3, job: Job): GpuScene? {
         val exit = Exit(job.b.blockPos.asLong(), exitSide(job, eye))
         val scene = sceneFor(level, exit, job.b)
+        if (scene == null) {
+            miss = "all $MAX_SCENES copied areas are in use"
+            return null
+        }
+
         scene.lastUsed = frame
-        val gpu = scene.gpu ?: return null
-        if (exit !in gpu.exits || gpu.regionOf(job.planeB.center) < 0) return null
+        scene.rootUsed[exit] = frame
+        val known = scene.roots.put(exit, job.b)
+        if (known != null && known !== job.b) scene.dirty = true
+
+        val gpu = scene.gpu
+        if (gpu == null) {
+            miss = if (scene.failed) "its area has too many blocks" else "its area is still being copied"
+            return null
+        }
+        if (exit !in gpu.exits) {
+            if (scene.build == null) scene.dirty = true
+            miss = "it is not in the copied area yet"
+            return null
+        }
+        if (gpu.regionOf(job.planeB.center) < 0) {
+            miss = "its exit is outside the copied area"
+            return null
+        }
         gpu.updatePortals(frame)
         return gpu
     }
@@ -419,31 +484,20 @@ internal object PortalTracer {
         blockEntities = kept
     }
 
-    private fun sceneFor(level: ClientLevel, exit: Exit, portal: PortalControllerBlockEntity): Scene {
+    private fun sceneFor(level: ClientLevel, exit: Exit, portal: PortalControllerBlockEntity): Scene? {
         scenes.firstOrNull { it.level === level && it.gpu?.exits?.contains(exit) == true }?.let { return it }
         scenes.firstOrNull { it.level === level && exit in it.roots }?.let { return it }
 
-        val near = scenes.firstOrNull { scene ->
-            scene.level === level && scene.roots.size < 16 && scene.gpu?.regions?.any {
-                val c = portal.portalPlane.center
-                it.depthOf(c.x, c.y, c.z) > MIN_MARGIN * 0.5
-            } == true
-        }
-        if (near != null) {
-            near.roots[exit] = portal
-            near.dirty = true
-            return near
-        }
+        val center = portal.portalPlane.center
+        scenes.firstOrNull { it.level === level && it.covers(center) }?.let { return it }
 
         if (scenes.size >= MAX_SCENES) {
             val oldest = scenes.minBy { it.lastUsed }
+            if (frame - oldest.lastUsed <= 2) return null
             oldest.close()
             scenes.remove(oldest)
         }
-        return Scene(level).also {
-            it.roots[exit] = portal
-            scenes += it
-        }
+        return Scene(level).also { scenes += it }
     }
 
     private fun rays(ctx: Ctx, view: View, job: Job, gpu: GpuScene, regionIndex: Int): PortalTraceProgram.Frame? {
@@ -528,12 +582,13 @@ internal object PortalTracer {
         return floatArrayOf(sky.x.toFloat(), sky.y.toFloat(), sky.z.toFloat())
     }
 
-    private fun discover(pairs: List<PairInfo>, roots: Collection<PortalControllerBlockEntity>): List<PairInfo> {
+    private fun discover(
+        pairs: List<PairInfo>, roots: Collection<PortalControllerBlockEntity>, reach: Double,
+    ): List<PairInfo> {
         val left = pairs.filterTo(ArrayList()) { drawable(it) }
         val found = ArrayList<PairInfo>()
         val open = ArrayDeque<AABB>()
         for (root in roots) if (!root.isRemoved) open += root.portalPlane.quadBox
-        val reach = maxRegionSize * 0.5
 
         while (open.isNotEmpty() && found.size < maxPortals) {
             val box = open.removeFirst().inflate(reach)
@@ -551,7 +606,7 @@ internal object PortalTracer {
     private fun links(pairs: List<PairInfo>): Set<Pair<Long, Long>> =
         pairs.mapTo(HashSet()) { it.a.blockPos.asLong() to if (it.world == null) it.b.blockPos.asLong() else Long.MIN_VALUE }
 
-    private fun regionsFor(boxes: List<AABB>): List<TraceRegion> {
+    private fun regionsFor(boxes: List<AABB>, wantedMargin: Int): List<TraceRegion> {
         val limit = (maxRegionSize - 2 * MIN_MARGIN).toDouble()
         val groups = ArrayList<AABB>()
         for (box in boxes) {
@@ -569,7 +624,7 @@ internal object PortalTracer {
 
         return groups.map { g ->
             fun span(from: Double, to: Double): Pair<Int, Int> {
-                val margin = min(regionMargin.toDouble(), (maxRegionSize - (to - from)) * 0.5 - 1.0)
+                val margin = min(wantedMargin.toDouble(), (maxRegionSize - (to - from)) * 0.5 - 1.0)
                 val start = floor(from - margin).toInt()
                 return start to min(maxRegionSize, ceil(to + margin).toInt() - start)
             }
@@ -590,8 +645,8 @@ internal object PortalTracer {
         return best
     }
 
-    private class Build(private val level: ClientLevel, roots: Map<Exit, PortalControllerBlockEntity>) {
-        private val pairs = discover(PortalRenderer.pairs(level), roots.values)
+    private class Build(private val level: ClientLevel, roots: Map<Exit, PortalControllerBlockEntity>, shrink: Int) {
+        private val pairs = discover(PortalRenderer.pairs(level), roots.values, REACHES[shrink])
         private val links = links(pairs)
         val regions: List<TraceRegion>
         private val mesh: TraceMesh
@@ -616,7 +671,7 @@ internal object PortalTracer {
                 if (p.world == null && fits(p.planeB)) boxes += p.planeB.quadBox
             }
 
-            regions = regionsFor(boxes)
+            regions = regionsFor(boxes, if (shrink == 0) regionMargin else min(regionMargin, MARGINS[shrink]))
             mesh = TraceMesh(regions)
             queues = Array(regions.size) { IntStack() }
 
@@ -701,7 +756,7 @@ internal object PortalTracer {
             }
 
             if (tooBig) {
-                logger.warn("[portal] deep view skipped: over {} block faces around {} portals", maxQuads, pairs.size)
+                logger.info("[portal] deep view: over {} block faces around {} portals", maxQuads, pairs.size)
                 return true
             }
             packing = CompletableFuture.supplyAsync({ mesh.pack() }, Util.backgroundExecutor())
