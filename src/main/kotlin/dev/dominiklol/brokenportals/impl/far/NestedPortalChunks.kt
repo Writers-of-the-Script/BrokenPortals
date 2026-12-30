@@ -55,7 +55,7 @@ object NestedPortalChunks {
         val out = IdentityHashMap<ServerLevel, Want>()
         val viewDist = server.playerList.viewDistance
         val reach = (viewDist + 1) * 16.0
-        val r = FarChunks.radius
+        val r = FarChunks.nearRadius
         val span = max(r, viewDist)
         val eye = player.eyePosition
 
@@ -77,7 +77,7 @@ object NestedPortalChunks {
                 val range = PortalChunkRange.of(server, player, q, step.eye, r, span) ?: continue
                 left--
 
-                if (refreshTickets) PortalChunkRange.ticket(range, r)
+                if (refreshTickets) PortalChunkRange.ticket(range)
                 range.level.resetEmptyTime()
                 val penalty = (step.depth - 1) * DEPTH_PENALTY
 
@@ -85,7 +85,7 @@ object NestedPortalChunks {
                 out.getOrPut(step.level) { Want(step.level, own) }.add(own.toLong(), penalty)
 
                 val w = out.getOrPut(range.level) { Want(range.level, range.focus) }
-                PortalChunkRange.forEachChunk(range) { key, d -> w.add(key, d + penalty) }
+                PortalChunkRange.forEachChunk(range) { key, d, _ -> w.add(key, d + penalty) }
 
                 if (step.depth < maxDepth) next(server, player, q, step.eye, step.depth + 1)?.let(queue::add)
             }

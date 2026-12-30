@@ -22,6 +22,7 @@ import net.minecraft.server.level.TicketType
 import net.minecraft.world.entity.Entity
 import net.minecraft.world.level.ChunkPos
 import net.minecraft.world.phys.AABB
+import net.minecraft.world.phys.Vec3
 import net.thebrokenscript.brokencore.api.platform.PlatformUtil
 import java.util.*
 import kotlin.math.max
@@ -34,6 +35,11 @@ object FarChunkSender {
 
     private class State(val player: ServerPlayer, val level: ServerLevel) {
         val sent = LongOpenHashSet()
+
+        var queue: List<Long> = emptyList()
+        var next = 0
+
+        val full = HashSet<PortalControllerBlockEntity>()
     }
 
     private val states = HashMap<UUID, State>()
@@ -63,38 +69,60 @@ object FarChunkSender {
     }
 
     private fun tick(server: MinecraftServer) {
-        if (!FarChunks.active || server.tickCount % INTERVAL != 0) return
-        for (player in server.playerList.players) update(server, player)
+        if (!FarChunks.active) return
+        val players = server.playerList.players
+        if (players.isEmpty()) return
+
+        for (player in players) {
+            val time = server.tickCount + player.id
+            if (time % INTERVAL == 0) update(server, player, time % TICKET_REFRESH == 0)
+        }
+
+        val deadline = System.nanoTime() + (FarChunks.sendMillisPerTick * 1e6).toLong()
+        for (i in players.indices) {
+            val player = players[(i + server.tickCount) % players.size]
+            send(player, ChunkBudget(if (FarChunks.busy(player)) 1 else FarChunks.chunksPerTick, deadline))
+        }
     }
+
+    private const val REFRESH_CHUNKS = 81
 
     @JvmStatic
     @JvmOverloads
-    fun refreshNow(player: ServerPlayer, budget: Int = Int.MAX_VALUE) {
+    fun refreshNow(player: ServerPlayer, budget: Int = REFRESH_CHUNKS) {
         if (!FarChunks.active) return
-        update(player.server, player, budget, forceTickets = true)
+        update(player.server, player, refreshTickets = true)
+        send(player, ChunkBudget(budget))
+    }
+
+    private fun send(player: ServerPlayer, budget: ChunkBudget) {
+        sendQueued(player, budget)
+        CrossDimSender.sendQueued(player, budget)
     }
 
     private const val TICKET_REFRESH = 20
 
-    private fun update(
-        server: MinecraftServer, player: ServerPlayer, budget: Int = FarChunks.chunksPerPass, forceTickets: Boolean = false,
-    ) {
+    private const val UNLOADS_PER_PASS = 32
+
+    private fun update(server: MinecraftServer, player: ServerPlayer, refreshTickets: Boolean) {
         PortalRoutes.sync(player)
-        var left = budget
         val level = player.serverLevel()
         var st = states[player.uuid]
+        var refresh = refreshTickets
 
         if (st == null || st.player !== player || st.level !== level) {
             st = State(player, level)
             states[player.uuid] = st
+            refresh = true
         }
 
-        val refreshTickets = forceTickets || server.tickCount % TICKET_REFRESH == 0
         val viewed = viewedPortals(server, player, level)
-        val nested = NestedPortalChunks.collect(server, player, viewed, refreshTickets)
+        chooseFull(st, viewed, player.eyePosition)
+        val nested = NestedPortalChunks.collect(server, player, viewed, refresh)
         val view = player.chunkTrackingView
-        val wanted = wanted(server, player, level, viewed, nested[level], refreshTickets)
+        val wanted = wanted(server, player, level, st.full, viewed, nested[level], refresh)
 
+        var unloads = UNLOADS_PER_PASS
         val it = st.sent.iterator()
         while (it.hasNext()) {
             val p = it.nextLong()
@@ -105,41 +133,56 @@ object FarChunkSender {
                 it.remove()
             } else if (!wanted.containsKey(p)) {
                 val chunk = ChunkPos(x, z)
-                if (!SablePortalMount.isPlot(level, chunk)) player.connection.send(ClientboundForgetLevelChunkPacket(chunk))
+                if (!SablePortalMount.isPlot(level, chunk)) {
+                    if (unloads-- <= 0) continue
+                    player.connection.send(ClientboundForgetLevelChunkPacket(chunk))
+                }
                 it.remove()
             }
         }
 
-        if (left > 0) {
-            var keys = LongArray(16)
-            var n = 0
-            val iter = wanted.long2IntEntrySet().fastIterator()
-
-            while (iter.hasNext()) {
-                val p = iter.next().longKey
-                if (st.sent.contains(p) || view.contains(ChunkPos.getX(p), ChunkPos.getZ(p))) continue
-                if (n == keys.size) keys = keys.copyOf(n * 2)
-                keys[n++] = p
-            }
-
-            if (n > 0) {
-                val order = (0 until n).sortedBy { wanted.get(keys[it]) }
-                for (i in order) {
-                    if (left <= 0) break
-                    val p = keys[i]
-                    val x = ChunkPos.getX(p)
-                    val z = ChunkPos.getZ(p)
-                    if (SablePortalMount.isPlot(level, ChunkPos(p))) continue
-                    val chunk = level.chunkSource.getChunkNow(x, z) ?: continue
-                    player.connection.send(ClientboundLevelChunkWithLightPacket(chunk, level.lightEngine, null, null))
-                    st.sent.add(p)
-                    left--
-                    refreshEntities(level, player, x, z)
-                }
-            }
+        val missing = Long2IntOpenHashMap()
+        for (e in wanted.long2IntEntrySet()) {
+            val p = e.longKey
+            if (st.sent.contains(p) || view.contains(ChunkPos.getX(p), ChunkPos.getZ(p))) continue
+            if (!SablePortalMount.isPlot(level, ChunkPos(p))) missing.put(p, e.intValue)
         }
+        st.queue = FarChunkLoader.inOrder(missing)
+        st.next = 0
 
-        CrossDimSender.update(server, player, left, nested)
+        CrossDimSender.update(server, player, st.full, refresh, nested)
+    }
+
+    private fun sendQueued(player: ServerPlayer, budget: ChunkBudget) {
+        val level = player.serverLevel()
+        val st = states[player.uuid] ?: return
+        if (st.player !== player || st.level !== level) return
+        val view = player.chunkTrackingView
+
+        while (st.next < st.queue.size && !budget.spent) {
+            val p = st.queue[st.next++]
+            val x = ChunkPos.getX(p)
+            val z = ChunkPos.getZ(p)
+
+            if (st.sent.contains(p) || view.contains(x, z)) continue
+
+            val chunk = level.chunkSource.getChunkNow(x, z) ?: continue
+
+            player.connection.send(ClientboundLevelChunkWithLightPacket(chunk, level.lightEngine, null, null))
+            st.sent.add(p)
+            budget.use()
+            refreshEntities(level, player, x, z)
+        }
+    }
+
+    private const val KEEP_FULL = 0.6
+
+    private fun chooseFull(st: State, viewed: List<PortalControllerBlockEntity>, eye: Vec3) {
+        val chosen = viewed.sortedBy {
+            it.worldAabb.distanceToSqr(eye) * if (it in st.full) KEEP_FULL * KEEP_FULL else 1.0
+        }.take(FarChunks.fullPortals)
+        st.full.clear()
+        st.full.addAll(chosen)
     }
 
     private fun viewedPortals(server: MinecraftServer, player: ServerPlayer, level: ServerLevel): List<PortalControllerBlockEntity> {
@@ -172,15 +215,17 @@ object FarChunkSender {
     private const val PORTAL_TICK_RADIUS = 2
 
     private fun wanted(
-        server: MinecraftServer, player: ServerPlayer, level: ServerLevel,
+        server: MinecraftServer, player: ServerPlayer, level: ServerLevel, full: Set<PortalControllerBlockEntity>,
         viewed: List<PortalControllerBlockEntity>, nested: NestedPortalChunks.Want?, refreshTickets: Boolean,
     ): Long2IntOpenHashMap {
         val out = Long2IntOpenHashMap().apply { defaultReturnValue(Int.MAX_VALUE) }
         val viewDist = server.playerList.viewDistance
-        val r = FarChunks.radius
-        val span = max(r, viewDist)
+        val fullRadius = FarChunks.fullRadius(player)
+        val span = max(fullRadius, viewDist)
         val eye = player.eyePosition
         val view = player.chunkTrackingView
+
+        val far = Long2IntOpenHashMap()
 
         fun want(key: Long, d: Int) {
             if (d < out.get(key)) out.put(key, d)
@@ -191,11 +236,18 @@ object FarChunkSender {
             if (refreshTickets) level.chunkSource.addRegionTicket(TICKET, own, PORTAL_TICK_RADIUS, own)
             if (!view.contains(own.x, own.z)) want(own.toLong(), 0)
 
+            val r = if (be in full) fullRadius else FarChunks.nearRadius
             val range = PortalChunkRange.of(server, player, be, eye, r, span) ?: continue
             if (range.level !== level) continue
-            if (refreshTickets) PortalChunkRange.ticket(range, r)
-            PortalChunkRange.forEachChunk(range, ::want)
+            if (refreshTickets) PortalChunkRange.ticket(range)
+            PortalChunkRange.forEachChunk(range) { key, d, isFar ->
+                want(key, d)
+                if (isFar && !view.contains(ChunkPos.getX(key), ChunkPos.getZ(key))) {
+                    FarChunkLoader.want(far, key, d)
+                }
+            }
         }
+        FarChunkLoader.request(player, level, far, refreshTickets)
 
         nested?.forEach { key, d -> if (!view.contains(ChunkPos.getX(key), ChunkPos.getZ(key))) want(key, d) }
         return out

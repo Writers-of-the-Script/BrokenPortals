@@ -34,7 +34,6 @@ import kotlin.math.max
 import kotlin.math.min
 
 object SodiumTerrain : PortalTerrain {
-    private const val MAX_DISTANCE = PortalTerrain.RADIUS_BLOCKS.toFloat()
     private const val FLAG_BLOCK_DATA = 1
     private const val FLAG_LIGHT_DATA = 2
     private const val FLAG_ALL = 3
@@ -127,7 +126,7 @@ object SodiumTerrain : PortalTerrain {
         val rebuildQueue = SodiumClientMod.options().performance.chunkBuildDeferMode.importantRebuildQueueType
         val sortQueue = acc.`bp$getSortBehavior`().deferMode.importantRebuildQueueType
 
-        val baseDistance = min(acc.`bp$getRenderDistance`() * 16f, MAX_DISTANCE)
+        val baseDistance = min(acc.`bp$getRenderDistance`() * 16f, PortalTerrain.reach)
 
         val distance = baseDistance + (recursive?.focus(vPos)?.distanceTo(vPos)?.toFloat() ?: 0f)
 

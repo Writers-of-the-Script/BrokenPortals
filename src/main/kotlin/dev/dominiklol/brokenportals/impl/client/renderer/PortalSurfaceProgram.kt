@@ -50,12 +50,12 @@ internal object PortalSurfaceProgram {
     uniform float FadeEnd;
     uniform bool HasCoverage;
     uniform vec2 CoverageOffset;
-    uniform int MissingRows[${PortalCoverage.SIZE}];
+    uniform int MissingRows[${PortalCoverage.SIZE * PortalCoverage.WORDS}];
     out vec4 fragColor;
 
     bool missing(ivec2 cell) {
         if (any(lessThan(cell, ivec2(0))) || any(greaterThanEqual(cell, ivec2(${PortalCoverage.SIZE})))) return true;
-        return (MissingRows[cell.y] & (1 << cell.x)) != 0;
+        return (MissingRows[cell.y * ${PortalCoverage.WORDS} + (cell.x >> 5)] & (1 << (cell.x & 31))) != 0;
     }
 
     float missingFog(vec2 hit) {

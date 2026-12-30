@@ -27,7 +27,6 @@ import kotlin.math.max
 import kotlin.math.min
 
 object VanillaTerrain : PortalTerrain {
-    private const val RADIUS = PortalTerrain.RADIUS_BLOCKS.toDouble()
     private const val MAX_COMPILES_PER_FRAME = 32
     private const val RETRY_FRAMES = 200
 
@@ -193,8 +192,9 @@ object VanillaTerrain : PortalTerrain {
     private fun collect(lr: LevelRenderer, level: ClientLevel, vPos: Vec3, frustum: Frustum, twistBounds: AABB? = null): ObjectArrayList<SectionRenderDispatcher.RenderSection> {
         val out = ObjectArrayList<SectionRenderDispatcher.RenderSection>()
         val area = (lr as LevelRendererAccessor).`bp$ViewArea`() as? ViewAreaAccessor ?: return out
-        val radiusSq = RADIUS * RADIUS
-        val r = ceil(RADIUS / 16.0).toInt()
+        val radius = PortalTerrain.reach.toDouble()
+        val radiusSq = radius * radius
+        val r = ceil(radius / 16.0).toInt()
         val cx = SectionPos.blockToSectionCoord(vPos.x)
         val cy = SectionPos.blockToSectionCoord(vPos.y)
         val cz = SectionPos.blockToSectionCoord(vPos.z)

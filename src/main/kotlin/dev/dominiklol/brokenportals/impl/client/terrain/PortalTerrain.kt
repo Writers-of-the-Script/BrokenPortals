@@ -2,6 +2,7 @@ package dev.dominiklol.brokenportals.impl.client.terrain
 
 import com.mojang.logging.LogUtils
 import dev.dominiklol.brokenportals.api.PortalPlane
+import net.minecraft.client.Minecraft
 import net.minecraft.client.multiplayer.ClientLevel
 import net.minecraft.client.renderer.LevelRenderer
 import net.minecraft.client.renderer.culling.Frustum
@@ -10,6 +11,7 @@ import net.minecraft.world.phys.AABB
 import net.minecraft.world.phys.Vec3
 import net.thebrokenscript.brokencore.api.platform.PlatformUtil
 import org.joml.Matrix4f
+import kotlin.math.min
 
 interface PortalTerrain {
     fun beginFrame()
@@ -50,7 +52,15 @@ interface PortalTerrain {
     fun stats(): String
 
     companion object {
-        internal const val RADIUS_BLOCKS = 128
+        private const val NESTED_BLOCKS = 128f
+
+        internal var reach = NESTED_BLOCKS
+
+        internal fun reachOf(depth: Int): Float {
+            val full = Minecraft.getInstance().options.effectiveRenderDistance * 16f
+            return if (depth <= 1) full else min(full, NESTED_BLOCKS)
+        }
+
         const val REUSE_FRAMES = 10
 
         val active: PortalTerrain by lazy {

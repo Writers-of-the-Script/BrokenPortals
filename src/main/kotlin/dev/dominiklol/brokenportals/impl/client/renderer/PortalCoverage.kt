@@ -1,6 +1,5 @@
 package dev.dominiklol.brokenportals.impl.client.renderer
 
-import dev.dominiklol.brokenportals.impl.client.terrain.PortalTerrain
 import net.minecraft.core.BlockPos
 import net.minecraft.util.Mth
 import net.minecraft.world.phys.Vec3
@@ -8,8 +7,13 @@ import kotlin.math.ceil
 
 internal class PortalCoverage(val offsetX: Float, val offsetZ: Float, val missing: IntArray) {
     companion object {
-        private const val HALF = PortalTerrain.RADIUS_BLOCKS / 16
+        private const val HALF = 16
+
+        const val MAX_BLOCKS = HALF * 16f
+
         const val SIZE = HALF * 2 + 1
+
+        const val WORDS = (SIZE + 31) / 32
 
         fun capture(ctx: PortalRenderer.Ctx, eye: Vec3, planeY: Double, end: Float): PortalCoverage? {
             val y = Mth.floor(planeY + if (eye.y < planeY) 0.001 else -0.001)
@@ -37,8 +41,9 @@ internal class PortalCoverage(val offsetX: Float, val offsetZ: Float, val missin
                     if (ctx.terrain.isSectionReady(ctx.lr, pos)) continue
                 }
 
-                if (missing == null) missing = IntArray(SIZE)
-                missing[z] = missing[z] or (1 shl x)
+                if (missing == null) missing = IntArray(SIZE * WORDS)
+                val word = z * WORDS + (x shr 5)
+                missing[word] = missing[word] or (1 shl (x and 31))
             }
 
             return PortalCoverage(

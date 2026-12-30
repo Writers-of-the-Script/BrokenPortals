@@ -1079,6 +1079,7 @@ object PortalRenderer {
                 cropFrustum(vView, recursive.projection, recursive.minX, recursive.maxX, recursive.minY, recursive.maxY, vPos)
             } else Frustum(vView, base).also { it.prepare(vPos.x, vPos.y, vPos.z) }
             ctx.mc.profiler.push("terrain_prepare")
+            PortalTerrain.reach = PortalTerrain.reachOf(view.depth + 1)
             val prepared =
                 ctx.terrain.prepare(ctx.lr, ctx.level, vPos, warmFrustum, twistBounds)
             ctx.mc.profiler.pop()
@@ -1194,6 +1195,8 @@ object PortalRenderer {
                 }
             } else try {
                 ctx.mc.profiler.push("terrain_lists")
+
+                PortalTerrain.reach = PortalTerrain.reachOf(view.depth + 1)
                 val ready = ctx.terrain.beginFace(ctx.lr, ctx.level, vPos, faceFrustum, prepared, job.planeB, twistBounds)
                 ctx.mc.profiler.pop()
                 if (!ready) {
@@ -2477,7 +2480,7 @@ object PortalRenderer {
         if (!portalFog || (irisMode && IrisCompat.planeFogMode == IrisCompat.PLANE_FOG_OFF)) return null
 
         val source = view.fog ?: frameFog ?: return fogOf(view)
-        val range = min(PortalTerrain.RADIUS_BLOCKS.toFloat(), ctx.mc.options.effectiveRenderDistance * 16f)
+        val range = min(PortalCoverage.MAX_BLOCKS, PortalTerrain.reachOf(view.depth + 1))
         val irisLimit = if (irisMode) IrisCompat.cullDistanceFor(view.depth + 1) else 0f
         val radius = if (irisLimit > 0f) min(range, irisLimit) else range
 

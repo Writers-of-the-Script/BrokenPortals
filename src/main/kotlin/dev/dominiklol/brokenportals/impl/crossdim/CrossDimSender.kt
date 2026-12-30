@@ -1,5 +1,6 @@
 package dev.dominiklol.brokenportals.impl.crossdim
 
+import it.unimi.dsi.fastutil.longs.Long2IntOpenHashMap
 import it.unimi.dsi.fastutil.longs.LongOpenHashSet
 import it.unimi.dsi.fastutil.longs.LongSet
 import net.minecraft.network.protocol.game.ClientboundForgetLevelChunkPacket
@@ -13,6 +14,7 @@ import net.minecraft.util.Mth
 import net.minecraft.world.level.ChunkPos
 import net.minecraft.world.level.Level
 import net.minecraft.world.level.biome.BiomeManager
+import dev.dominiklol.brokenportals.impl.block.PortalControllerBlockEntity
 import dev.dominiklol.brokenportals.impl.far.*
 import dev.dominiklol.brokenportals.impl.network.crossdim.CrossDimPackets
 import dev.dominiklol.brokenportals.impl.far.PortalChunkRange
@@ -23,10 +25,12 @@ import kotlin.math.max
 
 object CrossDimSender {
     @JvmField
-    var unloadsPerPass = 16
+    var unloadsPerPass = 32
 
     private class DimState(val level: ServerLevel, player: ServerPlayer) {
         val sent = LongOpenHashSet()
+        var queue: List<Long> = emptyList()
+        var next = 0
         val entities = CrossDimEntities(level, player)
     }
 
@@ -96,12 +100,11 @@ object CrossDimSender {
         return st.dims.values.associate { it.level to it.sent }
     }
 
-    @JvmOverloads
     fun update(
-        server: MinecraftServer, player: ServerPlayer, budgetIn: Int,
-        nested: Map<ServerLevel, NestedPortalChunks.Want> = emptyMap(),
-    ): Int {
-        if (!FarChunks.active) return budgetIn
+        server: MinecraftServer, player: ServerPlayer, full: Set<PortalControllerBlockEntity>, refreshTickets: Boolean,
+        nested: Map<ServerLevel, NestedPortalChunks.Want>,
+    ) {
+        if (!FarChunks.active) return
         val home = player.serverLevel()
         var st = states[player.uuid]
         if (st == null || st.player !== player || st.home !== home) {
@@ -110,7 +113,7 @@ object CrossDimSender {
             states[player.uuid] = st
         }
 
-        val wanted = wanted(server, player, home, nested)
+        val wanted = wanted(server, player, home, full, refreshTickets, nested)
 
         var unloads = unloadsPerPass
         val lingering = HashSet<ResourceKey<Level>>()
@@ -119,6 +122,8 @@ object CrossDimSender {
         while (dimIt.hasNext()) {
             val [dim, ds] = dimIt.next()
             val want = wanted[dim]
+            ds.queue = emptyList()
+            ds.next = 0
             val it = ds.sent.iterator()
             while (it.hasNext()) {
                 val p = it.nextLong()
@@ -147,8 +152,6 @@ object CrossDimSender {
             }
         }
 
-        var budget = budgetIn
-
         for ([dim, want] in wanted) {
             var ds = st.dims[dim]
 
@@ -158,19 +161,12 @@ object CrossDimSender {
                 CrossDimPackets.sendOpen(player, openPayload(want.level, want.center))
             }
 
-            for ([p, _] in want.chunks.entries.sortedBy { it.value }) {
-                if (budget <= 0) break
-                if (ds.sent.contains(p) || SablePortalMount.isPlot(want.level, ChunkPos(p))) continue
-                val chunk = want.level.chunkSource.getChunkNow(ChunkPos.getX(p), ChunkPos.getZ(p)) ?: continue
-
-                CrossDimPackets.sendWrapped(
-                    player, dim, ClientboundLevelChunkWithLightPacket(chunk, want.level.lightEngine, null, null)
-                )
-
-                ds.sent.add(p)
-
-                budget--
-            }
+            val held = ds.sent
+            ds.queue = want.chunks.entries
+                .filter { !held.contains(it.key) && !SablePortalMount.isPlot(want.level, ChunkPos(it.key)) }
+                .sortedBy { it.value }
+                .map { it.key }
+            ds.next = 0
         }
 
         for ([dim, ds] in st.dims) {
@@ -193,7 +189,26 @@ object CrossDimSender {
 
             ds.entities.update(visible)
         }
-        return budget
+    }
+
+    fun sendQueued(player: ServerPlayer, budget: ChunkBudget) {
+        val st = states[player.uuid] ?: return
+        if (st.player !== player || st.home !== player.serverLevel()) return
+
+        for ([dim, ds] in st.dims) {
+            while (ds.next < ds.queue.size) {
+                if (budget.spent) return
+                val p = ds.queue[ds.next++]
+                if (ds.sent.contains(p)) continue
+                val chunk = ds.level.chunkSource.getChunkNow(ChunkPos.getX(p), ChunkPos.getZ(p)) ?: continue
+
+                CrossDimPackets.sendWrapped(
+                    player, dim, ClientboundLevelChunkWithLightPacket(chunk, ds.level.lightEngine, null, null)
+                )
+                ds.sent.add(p)
+                budget.use()
+            }
+        }
     }
 
     private fun openPayload(level: ServerLevel, center: ChunkPos): DimOpenPayload {
@@ -207,17 +222,18 @@ object CrossDimSender {
 
     private class Wanted(val level: ServerLevel, val center: ChunkPos) {
         val chunks = HashMap<Long, Int>()
+        val far = Long2IntOpenHashMap()
     }
 
     private fun wanted(
         server: MinecraftServer, player: ServerPlayer, home: ServerLevel,
-        nested: Map<ServerLevel, NestedPortalChunks.Want>,
+        full: Set<PortalControllerBlockEntity>, refreshTickets: Boolean, nested: Map<ServerLevel, NestedPortalChunks.Want>,
     ): Map<ResourceKey<Level>, Wanted> {
         val out = HashMap<ResourceKey<Level>, Wanted>()
         val viewDist = server.playerList.viewDistance
         val reach = (viewDist + 1) * 16.0
-        val r = FarChunks.radius
-        val span = max(r, viewDist)
+        val fullRadius = FarChunks.fullRadius(player)
+        val span = max(fullRadius, viewDist)
         val eye = player.eyePosition
 
         for (be in ServerPortalRegistry.of(home)) {
@@ -225,19 +241,23 @@ object CrossDimSender {
             if (be.worldAabb.distanceToSqr(eye) > reach * reach) continue
             if (!PortalViewingServer.isViewing(player, be)) continue
 
+            val r = if (be in full) fullRadius else FarChunks.nearRadius
             val range = PortalChunkRange.of(server, player, be, eye, r, span) ?: continue
 
             if (range.level === home) continue
 
-            PortalChunkRange.ticket(range, r)
+            PortalChunkRange.ticket(range)
             range.level.resetEmptyTime()
 
             val w = out.getOrPut(range.level.dimension()) { Wanted(range.level, range.focus) }
-            PortalChunkRange.forEachChunk(range) { key, d ->
+            PortalChunkRange.forEachChunk(range) { key, d, isFar ->
+                if (isFar) FarChunkLoader.want(w.far, key, d)
                 val old = w.chunks[key]
                 if (old == null || d < old) w.chunks[key] = d
             }
         }
+        for (w in out.values) FarChunkLoader.request(player, w.level, w.far, refreshTickets)
+
         for ([level, n] in nested) {
             if (level === home) continue
             val w = out.getOrPut(level.dimension()) { Wanted(level, n.focus) }

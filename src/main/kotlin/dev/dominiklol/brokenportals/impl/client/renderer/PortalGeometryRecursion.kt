@@ -249,6 +249,7 @@ internal fun PortalRenderer.drawRepeatedTerrain(ctx: Ctx, view: View, job: Job):
     val first = layers.first()
     val recursive = PortalTerrain.RecursivePass(job.planeB, ctx.baseProjection, -1f, 1f, -1f, 1f)
     ctx.terrain.setPass(null, null, recursive)
+    PortalTerrain.reach = PortalTerrain.reachOf(view.depth + 1)
     try {
         val shared = !irisMode && ctx.terrain === VanillaTerrain && job.transform.isTranslation
         if (shared) {
@@ -691,6 +692,7 @@ private fun PortalRenderer.drawPicture(
     applyLayerFog(view, roomFog)
 
     if (!shared) {
+        PortalTerrain.reach = PortalTerrain.reachOf(view.depth + 1)
         ctx.terrain.setPass(layerKey(view, job, index), rotation, recursive)
         val prepared = ctx.terrain.prepare(ctx.lr, ctx.level, p, room.frustum, null)
         if (!ctx.terrain.beginFace(ctx.lr, ctx.level, p, room.frustum, prepared, job.planeB, null)) return false
