@@ -26,6 +26,7 @@ import dev.dominiklol.brokenportals.impl.block.PortalControllerBlock
 import dev.dominiklol.brokenportals.impl.block.PortalControllerBlockEntity
 import dev.dominiklol.brokenportals.impl.item.PortalGunItem
 import dev.dominiklol.brokenportals.impl.registry.BPBlocks
+import software.bernie.geckolib.animatable.GeoItem
 import java.util.*
 
 @ForceRuntimeInit
@@ -76,6 +77,8 @@ object PortalGun {
         if (color != BLACK && color != RED) return
         if (player.mainHandItem.item !is PortalGunItem || player.isSpectator) return
 
+        val gun = player.mainHandItem.item as PortalGunItem
+
         val level = player.serverLevel()
         val now = level.gameTime
         if (now - (lastFire[player.uuid] ?: (Long.MIN_VALUE / 2)) < MIN_SERVER_INTERVAL) return
@@ -83,6 +86,10 @@ object PortalGun {
 
         val server = level.server
         val data = PortalGunData.get(server)
+
+        val inst = GeoItem.getOrAssignId(player.mainHandItem, level)
+
+        gun.triggerAnim<PortalGunItem>(player, inst, "main_controller", "fire")
 
         level.playSound(
             null, player.x, player.eyeY, player.z, SoundEvents.ENDER_EYE_LAUNCH, SoundSource.PLAYERS,
