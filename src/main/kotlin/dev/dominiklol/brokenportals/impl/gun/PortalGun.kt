@@ -87,9 +87,9 @@ object PortalGun {
         val server = level.server
         val data = PortalGunData.get(server)
 
-        val inst = GeoItem.getOrAssignId(player.mainHandItem, level)
+        //val inst = GeoItem.getOrAssignId(player.mainHandItem, level)
 
-        gun.triggerAnim<PortalGunItem>(player, inst, "main_controller", "fire")
+        //gun.triggerAnim<PortalGunItem>(player, inst, "main_controller", "fire")
 
         level.playSound(
             null, player.x, player.eyeY, player.z, SoundEvents.ENDER_EYE_LAUNCH, SoundSource.PLAYERS,

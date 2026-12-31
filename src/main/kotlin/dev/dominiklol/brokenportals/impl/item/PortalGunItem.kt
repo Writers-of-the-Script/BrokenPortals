@@ -39,6 +39,7 @@ class PortalGunItem(properties: Properties) : Item(properties), GeoItem {
     override fun canAttackBlock(state: BlockState, level: Level, pos: BlockPos, player: Player): Boolean = false
 
     override fun registerControllers(reg: AnimatableManager.ControllerRegistrar) {
+        /*
         reg.add(AnimationController(this, "main_controller", 0) { event ->
             event.controller.setAnimation(
                 RawAnimation.begin().thenLoop("idle")
@@ -46,6 +47,8 @@ class PortalGunItem(properties: Properties) : Item(properties), GeoItem {
 
             PlayState.CONTINUE
         }.triggerableAnim("fire", RawAnimation.begin().thenPlay("fire")))
+
+         */
     }
 
     override fun createGeoRenderer(consumer: Consumer<GeoRenderProvider>) {
