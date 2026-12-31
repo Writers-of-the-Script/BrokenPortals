@@ -1,5 +1,6 @@
 package dev.dominiklol.brokenportals.impl
 
+import dev.dominiklol.brokenportals.api.BPConstants.hasIMMPTL
 import net.thebrokenscript.brokencore.api.platform.PlatformUtil
 import org.objectweb.asm.tree.ClassNode
 import org.spongepowered.asm.mixin.MixinEnvironment
@@ -13,12 +14,6 @@ class BPMixinPlugin : IMixinConfigPlugin {
 
     private val isServer by lazy {
         MixinEnvironment.getCurrentEnvironment().side == MixinEnvironment.Side.SERVER
-    }
-
-    val hasIMMPTL by lazy {
-        PlatformUtil.isModLoadedEarly("imm_ptl_core") ||
-            PlatformUtil.isModLoadedEarly("immersive_portals") ||
-            PlatformUtil.isModLoadedEarly("immersive_portals_core")
     }
 
     override fun shouldApplyMixin(targetClassName: String, mixinClassName: String): Boolean {

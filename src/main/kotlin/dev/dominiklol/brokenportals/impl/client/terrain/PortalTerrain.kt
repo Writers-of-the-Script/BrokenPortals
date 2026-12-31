@@ -37,6 +37,8 @@ interface PortalTerrain {
 
     fun endFace(lr: LevelRenderer)
 
+    fun interrupted() {}
+
     fun isSectionReady(lr: LevelRenderer, pos: BlockPos): Boolean
 
     fun onFarChunkLoaded(level: ClientLevel, x: Int, z: Int) {}

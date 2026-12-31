@@ -14,6 +14,7 @@ import dev.dominiklol.brokenportals.impl.block.PortalControllerBlockEntity
 import dev.dominiklol.brokenportals.impl.client.camera.CameraPose
 import dev.dominiklol.brokenportals.impl.client.compat.dh.DhPortalLods
 import dev.dominiklol.brokenportals.impl.client.compat.flywheel.FlywheelPortals
+import dev.dominiklol.brokenportals.impl.client.compat.immptl.ImmPtlViews
 import dev.dominiklol.brokenportals.impl.client.compat.iris.IrisCompat
 import dev.dominiklol.brokenportals.impl.client.compat.iris.IrisPlaceholderDepth
 import dev.dominiklol.brokenportals.impl.client.compat.iris.IrisPortalFrames
@@ -95,6 +96,10 @@ object PortalRenderer {
     var logStats = false
 
     private var depthLimit = 0
+
+    private var insideImmPtl = false
+
+    private var immPtlStencil = false
 
     @JvmField
     var maxDepthVanilla = 26
@@ -335,10 +340,8 @@ object PortalRenderer {
         internal val scale: Float = 1f,
         internal val foreign: Int = 0,
     ) {
-        /** Set once the view went through a portal with deep recursion on: everything behind it is traced. */
         internal var deepView = false
         internal var jobs: List<Job>? = null
-        /** Jobs that were already traced, before this view's glass and water were drawn over them. */
         internal val traced = ArrayList<Job>()
         internal var occlusionPath: PortalOcclusionQueries.Path? = null
         internal var occlusionIris = false
@@ -423,8 +426,10 @@ object PortalRenderer {
                 IrisPlaceholderDepth.discard()
                 val mc = Minecraft.getInstance()
                 val level = mc.level
+
                 val jobs = if (level != null && !Minecraft.useShaderTransparency()) {
                     val rootPairs = pairs(level)
+
                     if (rootPairs.isEmpty()) emptyList() else {
                         PortalTerrain.active.captureMainView(lr)
                         val pos = camera.position
@@ -432,19 +437,23 @@ object PortalRenderer {
                         val root = View(pos, view, projection, mc.mainRenderTarget, 0, null, frustum, null, true)
                         root.occlusionIris = true
                         root.occlusionEnabled = IrisPlaceholderDepth.hasSceneDepth(mc.mainRenderTarget)
+
                         jobCollector.collectJobs(level, root, cameraYaw = camera.yRot, mainRenderer = lr).also {
                             PortalOcclusionQueries.submit(root, mc.mainRenderTarget)
                         }
                     }
                 } else null
+
                 var placeholderJobs: Set<Job>? = null
                 val chosen = if (jobs == null || level == null) emptyList() else chooseIrisRoots(level, camera.position, jobs)
+
                 if (jobs != null && IrisCompat.portalPlaceholders) {
                     val drawn = drawIrisPlaceholders(view, camera.position, null, chosen.filter { it.a?.apertureMask == null }.map { it.planeA })
                     placeholderJobs = identitySet<Job>().also { set ->
                         for (job in chosen) if (drawn.any { it === job.planeA }) set += job
                     }
                 }
+
                 pendingIris = PendingIris(lr, deltaTracker, camera, gameRenderer, Matrix4f(view), Matrix4f(projection),
                     jobs, placeholderJobs)
             }
@@ -458,10 +467,6 @@ object PortalRenderer {
     private var irisRealRoots: Set<Long> = emptySet()
     private var irisTracedRoots: Set<Job> = emptySet()
 
-    /**
-     * Only a few portals can get their own Iris frame. Portals with deep recursion are traced when there are more,
-     * and the closest ones keep their frame until another portal is clearly closer.
-     */
     private fun chooseIrisRoots(level: ClientLevel, eye: Vec3, jobs: List<Job>): List<Job> {
         val limit = min(maxTopPasses, IrisCompat.maxFramesPerView)
         val traceable = identitySet<Job>()
@@ -564,6 +569,8 @@ object PortalRenderer {
         val clip0 = nested && GL11.glIsEnabled(GL30.GL_CLIP_DISTANCE0)
         if (clip0) GL11.glDisable(GL30.GL_CLIP_DISTANCE0)
         if (nested) depthLimit = 1
+        insideImmPtl = nested
+        immPtlStencil = nested && GL11.glIsEnabled(GL11.GL_STENCIL_TEST)
 
         val fogStart = RenderSystem.getShaderFogStart()
         val fogEnd = RenderSystem.getShaderFogEnd()
@@ -573,6 +580,7 @@ object PortalRenderer {
         val modelView = RenderSystem.getModelViewStack()
         modelView.pushMatrix()
         active = true
+        ImmPtlViews.suspendCulling()
         mc.profiler.push("tbs_portals")
         val gpuTotal = if (!nested) PortalGpuProfiler.begin(PortalGpuProfiler.Stage.TOTAL) else -1
         try {
@@ -596,7 +604,11 @@ object PortalRenderer {
             irisMode = false
             mc.profiler.pop()
             active = false
+            ImmPtlViews.resumeCulling()
             depthLimit = 0
+            insideImmPtl = false
+            if (immPtlStencil) GL11.glEnable(GL11.GL_STENCIL_TEST)
+            immPtlStencil = false
             if (clip0) GL11.glEnable(GL30.GL_CLIP_DISTANCE0)
 
             RenderSystem.disableScissor()
@@ -1168,6 +1180,8 @@ object PortalRenderer {
             childView.jobs = childJobs
             if (irisMode && IrisCompat.portalPlaceholders) childRendered = irisRenderedJobs(ctx, childView, childJobs)
         }
+        if (immPtlStencil && view.depth == 0) GL11.glDisable(GL11.GL_STENCIL_TEST)
+
         val previousOcclusion = pendingOcclusionView
         pendingOcclusionView = childView
         try {
@@ -1243,6 +1257,7 @@ object PortalRenderer {
 
         view.target.bindWrite(true)
         applyScissor(view.scissor)
+        if (immPtlStencil && view.depth == 0) GL11.glEnable(GL11.GL_STENCIL_TEST)
         val tex = if (debugNestedMagenta && view.depth > 0) null else childTarget.colorTextureId
         val fog = if (job.world != null && job.a?.isInfinite == true) {
             infiniteSurfaceFog(ctx, view, job, vPos, vView, childFog)
@@ -1277,14 +1292,9 @@ object PortalRenderer {
     @JvmField
     var recursionFog = true
 
-    /**
-     * Portals without recursion fog end in a picture of the recursion. This is where it is taken, from 0, the first
-     * opening, to 1, the last one. Deeper fits better to what is around it.
-     */
     @JvmField
     var endImageDepth = 0.5f
 
-    /** Without recursion fog, rooms at least this large on the screen get entities and particles at any depth. */
     @JvmField
     var detailPixels = 48f
 
@@ -1355,7 +1365,6 @@ object PortalRenderer {
         return tunnelFog(depth, near, far - near, vStart, vEnd, loaded, s, e)
     }
 
-    /** For recursions that end in real views, [depth] levels deep. False if fog has to do for now. */
     internal fun fillWithImage(
         portal: PortalControllerBlockEntity?, depth: Int, poly: List<Vector3f>, target: RenderTarget,
         eye: Vec3, view: Matrix4f, projection: Matrix4f,
@@ -1366,7 +1375,6 @@ object PortalRenderer {
         return withImageState { PortalEndImage.fill(portal, depth, poly, to, target, frame, mask) }
     }
 
-    /** Draws only where nothing is in front, and keeps alpha. */
     internal inline fun withImageState(draw: () -> Boolean): Boolean {
         RenderSystem.enableDepthTest()
         RenderSystem.depthFunc(GL11.GL_LEQUAL)
@@ -1567,6 +1575,8 @@ object PortalRenderer {
         val partial = ctx.partial
         val renderDistance = ctx.gameRenderer.renderDistance
 
+        if (!job.mirror && ctx.world == null) ImmPtlViews.prepareTarget(ctx.level, target, depth)
+
         withCameraAt(camera, fogSamplePos(job, vPos), vView) { setupFogColor(ctx) }
         val fog = RenderSystem.getShaderFogColor()
         target.setClearColor(fog[0], fog[1], fog[2], 1f)
@@ -1574,7 +1584,7 @@ object PortalRenderer {
         applyScissor(rect)
         target.clear(Minecraft.ON_OSX)
 
-        val copiedSky = unrotated && ctx.world == null &&
+        val copiedSky = unrotated && ctx.world == null && !insideImmPtl && skyFrame == frame &&
             frameFog?.let { sameColor(it.color, fog) } == true
         if (copiedSky) copySkyInto(target)
         target.bindWrite(true)
@@ -1620,7 +1630,8 @@ object PortalRenderer {
         var recursive = false
 
         val ref = frameFog
-        if (ref != null && ctx.world == null && !foggy && camera.fluidInCamera == FogType.NONE &&
+
+        if (ref != null && !insideImmPtl && ctx.world == null && !foggy && camera.fluidInCamera == FogType.NONE &&
             RenderSystem.getShaderFogEnd() >= terrainDistance * 0.9f
         ) {
             val range = if (depth > 1 && job.a?.noFog == true) floatArrayOf(NO_FOG, NO_FOG * 2f)
@@ -1757,6 +1768,19 @@ object PortalRenderer {
         }
 
         // Glass and water write depth, so portals behind them have to be drawn first.
+        if (!job.mirror && ctx.world == null) {
+            profiler.push("immersive_portals")
+            rebind(target, rect)
+            applyViewState(vView, oblique)
+            val key = (portalKey(job.a) * 31 + portalKey(job.b)) * 31 + depth
+            if (ImmPtlViews.render(ctx.level, camera, vView, job.planeB, key, depth, target, ctx.terrain::interrupted)) {
+                ctx.terrain.interrupted()
+                rebind(target, rect)
+                applyViewState(vView, oblique)
+            }
+            profiler.pop()
+        }
+
         pendingOcclusionView?.takeIf { it.deepView && it.target === target }?.let { child ->
             child.fog = lastTerrainFog
             for (deeper in child.jobs.orEmpty()) {
@@ -2307,11 +2331,6 @@ object PortalRenderer {
     private val openCornersCache = HashMap<OpenKey, List<Vec3>>()
     private var openCornersFrame = -1
 
-    /**
-     * The corners of [plane] without the outer rows of blocks that have a solid block right in front of them. The portal's
-     * surface wins against anything that touches it, so behind a wall it would show as a thin line along the wall's edge.
-     * The plane's own list if there is nothing to cut off.
-     */
     internal fun openCorners(portal: PortalControllerBlockEntity?, plane: PortalPlane, eye: Vec3): List<Vec3> {
         if (portal == null || portal.isInfinite || portal.dynamicGeometry || portal.interpolateGeometry || !isWallPlane(plane)) {
             return plane.corners

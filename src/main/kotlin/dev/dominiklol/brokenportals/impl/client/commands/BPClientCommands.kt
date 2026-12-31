@@ -2,6 +2,8 @@ package dev.dominiklol.brokenportals.impl.client.commands
 
 import com.mojang.brigadier.CommandDispatcher
 import com.mojang.brigadier.arguments.BoolArgumentType
+import com.mojang.brigadier.arguments.IntegerArgumentType
+import dev.dominiklol.brokenportals.impl.client.compat.immptl.ImmPtlViews
 import dev.dominiklol.brokenportals.impl.client.compat.iris.IrisCompat
 import dev.dominiklol.brokenportals.impl.client.renderer.PortalRenderer
 import dev.dominiklol.brokenportals.impl.client.renderer.PortalRendererStage
@@ -26,6 +28,11 @@ object BPClientCommands {
 
                 add("gpuOcclusion [bool]", BoolArgumentType.bool()) {
                     PortalRenderer.occlusionCheck = BoolArgumentType.getBool(it, "bool")
+                    0
+                }
+
+                add("immPtlDepth [depth]", IntegerArgumentType.integer(0, 3)) {
+                    ImmPtlViews.maxDepth = IntegerArgumentType.getInteger(it, "depth")
                     0
                 }
 

@@ -183,6 +183,8 @@ object SodiumTerrain : PortalTerrain {
         SodiumPortalLists.clearTouchedBatches()
     }
 
+    override fun interrupted() = SodiumPortalLists.clearTouchedBatches()
+
     private fun restore() {
         val previous = saved ?: return
         val owner = savedManager

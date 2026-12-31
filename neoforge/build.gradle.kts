@@ -20,7 +20,7 @@ val testingSableCompat = false
 // Portals Compat finalized for DH 3.5.0
 val testingDHCompat = false
 
-val disableSodium = false
+val disableSodium = true
 
 dependencies {
     api(rootProject)

@@ -1,8 +1,7 @@
 package dev.dominiklol.brokenportals.impl.far
 
+import dev.dominiklol.brokenportals.api.BPConstants.hasIMMPTL
 import net.minecraft.server.level.ServerPlayer
-import net.thebrokenscript.brokencore.api.platform.PlatformUtil
-
 
 object FarChunks {
     @JvmField var enabled = true
@@ -24,10 +23,8 @@ object FarChunks {
 
     private const val BUSY_TICK_NANOS = 45_000_000L
 
-    private val immersivePortals: Boolean by lazy { PlatformUtil.isModLoadedEarly("immersive_portals_core") }
-
     @JvmStatic
-    val active: Boolean get() = enabled && !immersivePortals
+    val active: Boolean get() = enabled && !hasIMMPTL
 
     fun fullRadius(player: ServerPlayer): Int =
         minOf(maxRadius, player.server.playerList.viewDistance, player.requestedViewDistance()).coerceAtLeast(nearRadius)
