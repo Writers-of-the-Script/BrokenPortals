@@ -412,7 +412,6 @@ private fun PortalRenderer.drawRepeatLayers(
             RenderSystem.setShaderFogEnd(view.fog?.end ?: fog.end)
         }
 
-
         fun maskFor(index: Int): PortalMaskProjection? {
             if (index == 0) return PortalMaskProjection.of(view, job)
             (val eye, val rotation, val projection) = layers[index - 1]
@@ -524,6 +523,9 @@ private fun PortalRenderer.detailed(job: Job, opening: List<Vector3f>, target: R
 private const val PICTURE_SCALE = 4f
 private const val PICTURE_MIN_PIXELS = 64f
 
+private const val PICTURE_MIN_WALL_PIXELS = 8f
+private const val PICTURE_MIN_SIDE_PIXELS = 3f
+
 private fun PortalRenderer.withPicture(ctx: Ctx, view: View, job: Job, plan: RepeatPlan): RepeatPlan {
     if (job.a?.noFog != true || plan.tail == null) return plan
     (val eye, val rotation, val projection, val opening) = plan.layers.last()
@@ -540,7 +542,14 @@ private fun PortalRenderer.pictureRoom(
     val h = screen.height
 
     val screenPixels = max(1f, max((box[2] - box[0]) * w, (box[3] - box[1]) * h) * 0.5f)
-    val scale = max(PICTURE_SCALE, PICTURE_MIN_PIXELS / screenPixels)
+
+    val next = PortalEndImage.box(PortalEndImage.quad(job.planeA.corners, eye, rotation, projection))
+    val wallPixels = PortalEndImage.wallShare(box, next) * min((box[2] - box[0]) * w, (box[3] - box[1]) * h) * 0.5f
+    val sidePixels = if (next == null) 0f else PortalEndImage.thinnestWall(box, next, w, h)
+    val forWalls = if (wallPixels > 0f) PICTURE_MIN_WALL_PIXELS / wallPixels else 0f
+    val forSides = if (sidePixels > 0f) PICTURE_MIN_SIDE_PIXELS / sidePixels else 0f
+    val scale = maxOf(PICTURE_SCALE, PICTURE_MIN_PIXELS / screenPixels, max(forWalls, forSides))
+
     val sx = min(scale, 1.96f / max(1e-4f, box[2] - box[0]))
     val sy = min(scale, 1.96f / max(1e-4f, box[3] - box[1]))
     val window = Matrix4f().m00(sx).m11(sy).m30(-(box[0] + box[2]) * 0.5f * sx).m31(-(box[1] + box[3]) * 0.5f * sy)
@@ -552,6 +561,8 @@ private fun PortalRenderer.pictureRoom(
     return RepeatLayer(eye, rotation, Matrix4f(window).mul(projection), opening,
         intArrayOf(w / 2 - halfX, h / 2 - halfY, halfX * 2, halfY * 2), frustum)
 }
+
+private val WHOLE_SCREEN = listOf(Vector3f(-1f, -1f, 0f), Vector3f(1f, -1f, 0f), Vector3f(1f, 1f, 0f), Vector3f(-1f, 1f, 0f))
 
 private const val MAX_END_ROOMS = 8
 private const val MAX_IRIS_END_ROOMS = 2
@@ -646,6 +657,7 @@ private fun PortalRenderer.closeWithImage(
         image = copied
         rect = room.rect
         next = PortalEndImage.quad(job.planeA.corners, room.eye, room.rotation, room.projection)
+        // The camera of the room sees its entrance where the portal's exit is.
         picture = PortalEndImage.quad(job.planeA.corners.map(job.transform::point), room.eye, room.rotation, room.projection)
     } else {
         val first = (layers.size * endImageDepth).roundToInt().coerceIn(0, layers.size - 1)
@@ -678,7 +690,6 @@ private fun PortalRenderer.drawPicture(
     val p = room.eye
     val rotation = room.rotation
     val projection = room.projection
-    val everything = listOf(Vector3f(-1f, -1f, 0f), Vector3f(1f, -1f, 0f), Vector3f(1f, 1f, 0f), Vector3f(-1f, 1f, 0f))
 
     applyScissor(room.rect)
     clearLayers(fogColor)
@@ -686,7 +697,7 @@ private fun PortalRenderer.drawPicture(
     RenderSystem.disableCull()
     RenderSystem.disableBlend()
     RenderSystem.depthFunc(GL11.GL_ALWAYS)
-    repeatPolygon(everything, true, null, fogColor)
+    repeatPolygon(WHOLE_SCREEN, true, null, fogColor)
     RenderSystem.enableCull()
     applyViewState(rotation, projection)
     applyLayerFog(view, roomFog)
@@ -727,6 +738,8 @@ private fun PortalRenderer.markHoles(view: View, job: Job, room: RepeatLayer, ta
         RenderSystem.enableDepthTest()
         RenderSystem.depthMask(false)
         RenderSystem.depthFunc(GL11.GL_LEQUAL)
+
+        repeatPolygon(WHOLE_SCREEN, true, null, fog.color, alpha = 0.75f)
         repeatPolygon(wallDepthPoly(next, wallDepthCorrection(job.planeA, room.eye, Matrix4f(room.projection).mul(room.rotation),
             target.width, target.height, wallBacking(job, view.pos))), false, null, fog.color, alpha = 0f)
     }

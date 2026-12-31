@@ -39,6 +39,7 @@ internal object PortalEndImage {
         var bounds = FloatArray(4)
         var wantedAt = 0
         var takenAt = -1
+
         var endDepth = 0
         var nextEndDepth = 0
     }
@@ -123,6 +124,13 @@ internal object PortalEndImage {
         return texelFetch(Image, ivec2(onImage(p) * vec2(textureSize(Image, 0))), 0);
     }
 
+    vec4 wallAt(vec2 p) {
+        vec4 color = pixelAt(p);
+        if (color.a >= 0.5) return color;
+        vec2 image = clamp(apply(ToImage, clamp(p, 0.0, 1.0)) * 0.5 + 0.5, Bounds.xy, Bounds.zw);
+        return texelFetch(Image, ivec2(image * vec2(textureSize(Image, 0))), 0);
+    }
+
     bool open(vec2 p, vec2 next) {
         if (any(lessThan(next, -Margin)) || any(greaterThan(next, 1.0 + Margin)) || closed(next)) return false;
         return !MarkedHoles || pixelAt(p).a < 0.5;
@@ -136,7 +144,7 @@ internal object PortalEndImage {
         vec2 atY = apply(ToPlane, screenPos + vec2(0.0, Pixel.y));
         if (closed(at)) discard;
 
-        for (int i = 0; i < 256; i++) {
+        for (int i = 0; i < 1024; i++) {
             vec2 next = apply(Deeper, at);
             if (!open(at, next)) break;
             at = next;
@@ -147,6 +155,8 @@ internal object PortalEndImage {
         vec2 dx = atX - at;
         vec2 dy = atY - at;
         vec3 sum = vec3(0.0);
+        vec3 rest = vec3(0.0);
+        float walls = 0.0;
         for (int i = 0; i < 4; i++) for (int j = 0; j < 4; j++) {
             vec2 tap = at + dx * ((float(i) + 0.5) / 4.0 - 0.5) + dy * ((float(j) + 0.5) / 4.0 - 0.5);
             for (int k = 0; k < 32; k++) {
@@ -154,9 +164,15 @@ internal object PortalEndImage {
                 if (!open(tap, next)) break;
                 tap = next;
             }
-            sum += MarkedHoles ? pixelAt(tap).rgb : texture(Image, onImage(tap)).rgb;
+            vec4 color = MarkedHoles ? wallAt(tap) : vec4(texture(Image, onImage(tap)).rgb, 1.0);
+            // Alpha is 0 in the next opening and 0.75 where nothing was drawn, which can also be right next to a wall.
+            if (color.a < 0.9) rest += color.rgb;
+            else {
+                sum += color.rgb;
+                walls += 1.0;
+            }
         }
-        fragColor = vec4(sum / 16.0, 1.0);
+        fragColor = vec4(walls > 0.0 ? sum / walls : rest / 16.0, 1.0);
     }
 """
 
@@ -287,6 +303,20 @@ internal object PortalEndImage {
         return out
     }
 
+    fun wallShare(entrance: FloatArray?, next: FloatArray?): Float {
+        if (entrance == null || next == null) return 0f
+        fun share(low: Int, high: Int) = (1f - (next[high] - next[low]) / max(1e-6f, entrance[high] - entrance[low])) * 0.5f
+        return min(share(0, 2), share(1, 3)).coerceIn(0f, 0.5f)
+    }
+
+    fun thinnestWall(entrance: FloatArray, next: FloatArray, width: Int, height: Int): Float {
+        val sides = floatArrayOf(
+            (next[0] - entrance[0]) * width, (entrance[2] - next[2]) * width,
+            (next[1] - entrance[1]) * height, (entrance[3] - next[3]) * height,
+        )
+        return sides.filter { it > 0f }.minOrNull()?.times(0.5f) ?: 0f
+    }
+
     fun onScreen(quad: Matrix3d): Boolean = box(quad)?.all { abs(it) <= 1f } == true
 
     fun draw(
@@ -304,11 +334,12 @@ internal object PortalEndImage {
                 m[6].toDouble(), m[7].toDouble(), m[8].toDouble(),
             ).mul(last)) ?: return false
         }
+        val wall = wallShare(box(picture), box(next))
         fun edge(quad: Matrix3d): Float? {
             val b = box(quad) ?: return null
             val x = EDGE_PIXELS / max(1f, (b[2] - b[0]) * 0.5f * image.width)
             val y = EDGE_PIXELS / max(1f, (b[3] - b[1]) * 0.5f * image.height)
-            return min(0.25f, max(x, y))
+            return min(if (wall > 0f) wall * 0.25f else 0.25f, max(x, y))
         }
 
         val margin = edge(next) ?: return false
