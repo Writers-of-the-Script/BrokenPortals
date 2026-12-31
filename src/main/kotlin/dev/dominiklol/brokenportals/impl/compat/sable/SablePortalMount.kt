@@ -14,7 +14,6 @@ import net.thebrokenscript.brokencore.api.platform.PlatformUtil
 import org.joml.Matrix3d
 import org.joml.Vector3d
 
-/** A rigid pose around the controller. Never retain Sable's mutable render pose. */
 internal data class MountFrame(val center: Vec3, val axes: PortalFrame) {
     fun world(offset: Vec3): Vec3 = center.add(axes.vector(offset))
     fun offset(world: Vec3): Vec3 = axes.inverse(world.subtract(center))
@@ -44,6 +43,9 @@ internal data class SablePortalMount(
         private val loaded by lazy { PlatformUtil.isModLoaded("sable") }
 
         fun isPlot(level: Level, chunk: ChunkPos): Boolean = loaded && Impl.isPlot(level, chunk)
+
+        fun canHold(level: Level, pos: BlockPos): Boolean =
+            !SableCompanion.INSTANCE.isInPlotGrid(level, pos) || SableCompanion.INSTANCE.getContaining(level, pos) != null
 
         fun sample(level: Level, pos: BlockPos): SablePortalMount? =
             if (loaded) Impl.sample(level, pos) else null

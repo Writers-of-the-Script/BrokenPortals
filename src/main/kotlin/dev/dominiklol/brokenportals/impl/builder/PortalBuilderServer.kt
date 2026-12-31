@@ -13,6 +13,7 @@ import dev.dominiklol.brokenportals.impl.editor.PortalEditorServer
 import dev.dominiklol.brokenportals.impl.registry.BPItems
 import dev.dominiklol.brokenportals.impl.routing.PortalLinkMode
 import dev.dominiklol.brokenportals.impl.routing.PortalRoutes
+import dev.ryanhcode.sable.companion.SableCompanion
 import net.minecraft.core.BlockPos
 import net.minecraft.core.Direction
 import net.minecraft.core.registries.Registries
@@ -26,6 +27,8 @@ import net.minecraft.world.phys.HitResult
 import net.minecraft.world.phys.Vec3
 
 internal object PortalBuilderServer {
+    private const val LOOSE = "The controller has to touch a block of the contraption"
+
     fun chooseMode(player: ServerPlayer, mode: Int, grabDistance: Double = -1.0, grabSnap: Int = 0) {
         if (!player.isCreative || !player.mainHandItem.`is`(BPItems.LINKER)) return
 
@@ -62,6 +65,9 @@ internal object PortalBuilderServer {
         val level = player.serverLevel()
         val selected = PortalBuilderState.selected(stack)?.takeIf { it.dim == level.dimension().location().toString() }
         val creating = mode == PortalBuilderMode.CREATE || mode == PortalBuilderMode.CREATE_PAIR
+        val placing = creating || mode == PortalBuilderMode.MOVE_CONTROLLER || mode == PortalBuilderMode.COPY
+        val space = if (selected == null || !placing) PortalBuilderSpace.world(player)
+            else PortalBuilderSpace.at(level, selected.pos) ?: return lostContraption(player, stack)
 
         if (mode == PortalBuilderMode.MIRROR) return message(player, "Right-click an unlinked portal controller")
         if (!creating && mode != PortalBuilderMode.OPENING && mode != PortalBuilderMode.MOVE_CONTROLLER && mode != PortalBuilderMode.COPY) {
@@ -69,7 +75,7 @@ internal object PortalBuilderServer {
             return
         }
 
-        (val first, val second) = PortalBuilderSelection.airTarget(player.eyePosition, player.lookAngle, if (creating) selected else null)
+        (val first, val second) = PortalBuilderSelection.airTarget(player, space, if (creating) selected else null)
             ?: return message(player, "Look at the selected plane")
 
         if (!level.isLoaded(first)) return message(player, "Target is in an unloaded chunk")
@@ -98,7 +104,20 @@ internal object PortalBuilderServer {
         val mode = PortalBuilderState.mode(stack)
         val selected = PortalBuilderState.selected(stack)
         val dim = level.dimension().location().toString()
-        val orientation = PortalBuilderSelection.orientation(face, player.direction)
+        val space = PortalBuilderSpace.at(level, clicked) ?: return message(player, "This contraption is not available")
+
+        if (selected != null && selected.dim == dim &&
+            (mode == PortalBuilderMode.CREATE || mode == PortalBuilderMode.CREATE_PAIR) &&
+            !PortalBuilderSpace.same(level, clicked, selected.pos)
+        ) {
+            val own = PortalBuilderSpace.at(level, selected.pos) ?: return lostContraption(player, stack)
+            (val first, val second) = PortalBuilderSelection.airTarget(player, own, selected)
+                ?: return message(player, "Look at the selected plane")
+            if (!PortalBuilderSpace.same(level, first, selected.pos)) return message(player, "Look at the selected plane")
+            return use(player, stack, first, second)
+        }
+
+        val orientation = PortalBuilderSelection.orientation(face, space.horizontal(player))
         val cell = PortalBuilderSelection.cell(level, clicked, face)
 
         fun select(pos: BlockPos, o: PortalOrientation = orientation) {
@@ -107,8 +126,8 @@ internal object PortalBuilderServer {
 
         if (mode == PortalBuilderMode.CREATE || mode == PortalBuilderMode.CREATE_PAIR || mode == PortalBuilderMode.OPENING) {
             val opening = if (mode == PortalBuilderMode.OPENING) {
-                val front = Direction.getNearest(player.lookAngle).opposite
-                PortalBuilderSelection.detect(level, cell, PortalBuilderSelection.orientation(front, player.direction))
+                val front = Direction.getNearest(space.vector(player.lookAngle)).opposite
+                PortalBuilderSelection.detect(level, cell, PortalBuilderSelection.orientation(front, space.horizontal(player)))
             } else {
                 if (selected == null || selected.dim != dim) {
                     select(cell)
@@ -142,6 +161,7 @@ internal object PortalBuilderServer {
                 shape = shape, side = side,
             )
             if (!opening.hasEmptyAnchor(level)) return message(player, "Controller needs air at ${opening.pos.toShortString()}")
+            if (!opening.attached) return message(player, LOOSE)
             if (first != null && PortalApi.fixedShape(first)?.sameSizeAs(opening.shape) != true) {
                 message(player, "The second opening must match the first")
                 return
@@ -178,6 +198,11 @@ internal object PortalBuilderServer {
                 message(player, "Choose an empty loaded block")
                 return
             }
+            val moved = source.blockPos.takeIf { mode == PortalBuilderMode.MOVE_CONTROLLER }
+            if (!PortalBuilderSpace.attached(level, cell, moved)) return message(player, LOOSE)
+            if (mode == PortalBuilderMode.MOVE_CONTROLLER && source.level === level &&
+                !PortalBuilderSpace.same(level, cell, source.blockPos)
+            ) return message(player, "Move the controller within its own contraption or world")
             val result = if (mode == PortalBuilderMode.MOVE_CONTROLLER) {
                 if (source.level !== level) {
                     message(player, "Move the controller within its original dimension")
@@ -362,7 +387,13 @@ internal object PortalBuilderServer {
 
         if (!level.isInWorldBounds(selection.pos) || !player.mayInteract(level, selection.pos)) return null
 
-        return PortalApi.find(server, level.dimension(), selection.pos, load = true)
+        return PortalApi.find(server, level.dimension(), selection.pos,
+            load = !SableCompanion.INSTANCE.isInPlotGrid(level, selection.pos))
+    }
+
+    private fun lostContraption(player: ServerPlayer, stack: ItemStack) {
+        PortalBuilderState.select(stack, null)
+        message(player, "Selection cleared: its contraption is not available")
     }
 
     private fun report(player: ServerPlayer, result: PortalResult<*>) {

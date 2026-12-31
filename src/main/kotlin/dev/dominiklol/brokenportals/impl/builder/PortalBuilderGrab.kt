@@ -1,6 +1,7 @@
 package dev.dominiklol.brokenportals.impl.builder
 
 import dev.dominiklol.brokenportals.api.PortalPlane
+import dev.dominiklol.brokenportals.api.PortalRotation
 import dev.dominiklol.brokenportals.impl.block.PortalControllerBlockEntity
 import net.minecraft.core.BlockPos
 import net.minecraft.core.Direction
@@ -54,7 +55,9 @@ internal object PortalBuilderGrab {
         val look = player.lookAngle
         val hit = level.clip(ClipContext(eye, eye.add(look.scale(REACH)),
             ClipContext.Block.OUTLINE, ClipContext.Fluid.NONE, player))
-        val blockDistance = if (hit.type == HitResult.Type.BLOCK) eye.distanceTo(hit.location) else REACH
+        val hitPoint = if (hit.type != HitResult.Type.BLOCK) null
+        else PortalBuilderSpace.at(level, hit.blockPos)?.worldPoint(hit.location)
+        val blockDistance = hitPoint?.let { eye.distanceTo(it) } ?: REACH
         var bestDistance = minOf(REACH, blockDistance + SURFACE_EPS)
         var best: Pick? = null
 
@@ -69,9 +72,9 @@ internal object PortalBuilderGrab {
         if (best != null) return best
 
         // The controller itself is also a handle, including for a closed aperture.
-        if (hit.type != HitResult.Type.BLOCK || !level.isLoaded(hit.blockPos)) return null
+        if (hitPoint == null || !level.isLoaded(hit.blockPos)) return null
         val portal = level.getBlockEntity(hit.blockPos) as? PortalControllerBlockEntity ?: return null
-        return Pick(portal, Grip(blockDistance, hit.location.subtract(portal.portalPlane.center)))
+        return Pick(portal, Grip(blockDistance, portal.localVector(hitPoint.subtract(portal.portalPlane.center))))
     }
 
     internal fun intersection(plane: PortalPlane, eye: Vec3, look: Vec3, reach: Double): Double? {
@@ -87,14 +90,22 @@ internal object PortalBuilderGrab {
     ): Placement {
         val plane = portal.portalPlane
         val target = eye.add(look.scale(grip.distance)).subtract(portal.worldVector(grip.offset))
-        val delta = snapDelta(plane, target.subtract(plane.center), snap)
+        val delta = snapped(portal, target.subtract(plane.center), snap)
         val local = portal.orientation.matrix.transpose().transform(portal.localVector(delta))
         return Placement(portal.shift.add(local), plane.copy(box = plane.box.move(delta)))
     }
 
-    /** Align the lower aperture edges and the plane itself to the world grid.
-     * For rotated apertures the centre is the stable snapping point.
-     */
+    private fun snapped(portal: PortalControllerBlockEntity, delta: Vec3, snap: Snap): Vec3 {
+        val plane = portal.portalPlane
+        val level = portal.level
+        if (snap == Snap.OFF || !portal.mounted || level == null) return snapDelta(plane, delta, snap)
+        val space = PortalBuilderSpace.at(level, portal.blockPos) ?: return delta
+        val center = space.point(plane.center)
+        val turned = portal.rotateAperture && portal.obbRotation != PortalRotation()
+        val local = PortalPlane(plane.box.move(center.subtract(plane.center)), plane.axis, plane.frame.takeIf { turned })
+        return portal.worldVector(snapDelta(local, portal.localVector(delta), snap))
+    }
+
     internal fun snapDelta(plane: PortalPlane, delta: Vec3, snap: Snap): Vec3 {
         if (snap == Snap.OFF) return delta
         fun correction(axis: Direction.Axis): Double {

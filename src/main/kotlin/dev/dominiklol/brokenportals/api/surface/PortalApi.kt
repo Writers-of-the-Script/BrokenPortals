@@ -8,7 +8,7 @@ import dev.dominiklol.brokenportals.impl.block.PortalMask
 import net.minecraft.resources.ResourceLocation
 import dev.dominiklol.brokenportals.impl.block.PortalControllerBlockEntity
 import dev.dominiklol.brokenportals.impl.client.handling.PortalRouteClient
-import dev.dominiklol.brokenportals.impl.compat.simulated.PortalSubLevelGuard
+import dev.dominiklol.brokenportals.impl.compat.sable.SablePortalMount
 import dev.dominiklol.brokenportals.impl.far.FarChunkSender
 import dev.dominiklol.brokenportals.impl.handling.PortalCrossings
 import dev.dominiklol.brokenportals.impl.network.PortalPlayerSnapPacket
@@ -462,7 +462,7 @@ object PortalApi {
         requireServerThread(level)
         if (!placement.validMask) return err(PortalFailure.INCOMPATIBLE)
         if (!placement.orientation.isValid) return err(PortalFailure.INVALID_ORIENTATION)
-        if (!level.isInWorldBounds(pos) || PortalSubLevelGuard.inSubLevel(level, pos)) return err(PortalFailure.PLACE_FAILED)
+        if (!level.isInWorldBounds(pos) || !SablePortalMount.canHold(level, pos)) return err(PortalFailure.PLACE_FAILED)
 
         level.getChunkAt(pos)
 
@@ -840,7 +840,7 @@ object PortalApi {
         if (portal.isRemoved || level.getBlockEntity(portal.blockPos) !== portal) return err(PortalFailure.NOT_A_PORTAL)
         if (pos == portal.blockPos) return PortalResult.Ok(portal)
         if (!level.isInWorldBounds(pos) || !level.isLoaded(pos)) return err(PortalFailure.NOT_LOADED)
-        if (PortalSubLevelGuard.inSubLevel(level, pos)) return err(PortalFailure.PLACE_FAILED)
+        if (!SablePortalMount.canHold(level, pos)) return err(PortalFailure.PLACE_FAILED)
         if (!level.getBlockState(pos).isAir) return err(PortalFailure.OCCUPIED)
         if (portal.linkMode != PortalLinkMode.PAIR || portal.isGunPortal || portal.animating || portal.contributions.isNotEmpty()) return err(PortalFailure.INCOMPATIBLE)
 

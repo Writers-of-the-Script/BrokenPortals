@@ -3,7 +3,6 @@ package dev.dominiklol.brokenportals.impl.block
 import net.minecraft.core.BlockPos
 import net.minecraft.core.Direction
 import net.minecraft.server.level.ServerLevel
-import net.minecraft.util.RandomSource
 import net.minecraft.world.InteractionHand
 import net.minecraft.world.InteractionResult
 import net.minecraft.world.ItemInteractionResult
@@ -35,7 +34,6 @@ import net.thebrokenscript.brokencore.api.dsl.c
 import net.thebrokenscript.brokencore.api.platform.PlatformUtil
 import dev.dominiklol.brokenportals.api.surface.PortalApi
 import dev.dominiklol.brokenportals.api.client.ClientPortalRegistry
-import dev.dominiklol.brokenportals.impl.compat.simulated.PortalSubLevelGuard
 import dev.dominiklol.brokenportals.impl.client.handling.PortalEditorClient
 import dev.dominiklol.brokenportals.impl.registry.BPBlockEntities
 import dev.dominiklol.brokenportals.impl.registry.BPItems
@@ -65,8 +63,7 @@ class PortalControllerBlock(properties: Properties) : Block(properties), EntityB
     override fun getStateForPlacement(context: BlockPlaceContext): BlockState? {
         val front = context.clickedFace
         val top = if (front.axis == Direction.Axis.Y) context.horizontalDirection else Direction.UP
-        val state = defaultBlockState().setValue(FRONT, front).setValue(TOP, top)
-        return PortalSubLevelGuard.placementState(context, state)
+        return defaultBlockState().setValue(FRONT, front).setValue(TOP, top)
     }
 
     override fun setPlacedBy(level: Level, pos: BlockPos, state: BlockState, placer: LivingEntity?, stack: ItemStack) {
@@ -81,16 +78,6 @@ class PortalControllerBlock(properties: Properties) : Block(properties), EntityB
             PortalApi.setSide(portal, PortalSide.FRONT)
             PortalApi.setPassThrough(portal, true)
         }
-    }
-
-    override fun onPlace(state: BlockState, level: Level, pos: BlockPos, oldState: BlockState, movedByPiston: Boolean) {
-        super.onPlace(state, level, pos, oldState, movedByPiston)
-        if (!oldState.`is`(this)) PortalSubLevelGuard.onPlaced(this, level, pos)
-    }
-
-    override fun tick(state: BlockState, level: ServerLevel, pos: BlockPos, random: RandomSource) {
-        super.tick(state, level, pos, random)
-        PortalSubLevelGuard.checkPlaced(level, pos)
     }
 
     override fun newBlockEntity(pos: BlockPos, state: BlockState): BlockEntity =
