@@ -1,6 +1,12 @@
 name: Publish to Releases Maven
 
-on: [ workflow_dispatch ]
+on:
+    workflow_dispatch:
+        inputs:
+            prerelease:
+                description: 'Mark the GitHub release as a pre-release'
+                type: boolean
+                default: false
 
 permissions:
     contents: write
@@ -38,8 +44,7 @@ jobs:
                     [ -n "$MODRINTH_TOKEN" ] || fail "MODRINTH_TOKEN secret is missing"
 
                     case "$type" in
-                        release) prerelease=false ;;
-                        beta|alpha) prerelease=true ;;
+                        release|beta|alpha) ;;
                         *) fail "release_type must be release, beta or alpha (got '$type')" ;;
                     esac
 
@@ -50,7 +55,6 @@ jobs:
                     {
                         echo "tag=v$version"
                         echo "type=$type"
-                        echo "prerelease=$prerelease"
                         echo "has_draft=${draft:-false}"
                     } >> "$GITHUB_OUTPUT"
 
@@ -71,27 +75,48 @@ jobs:
             -   name: Build
                 run: ./gradlew build --configuration-cache
 
+            -   name: Find jars
+                id: jars
+                run: |
+                    find_jar() {
+                        local loader="$1" jars
+                        mapfile -t jars < <(find . -path '*/build/libs/*.jar' -ipath "*$loader*" \
+                            ! -name '*-sources.jar' ! -name '*-javadoc.jar' ! -name '*-dev*.jar')
+
+                        if [ ${#jars[@]} -ne 1 ]; then
+                            echo "::error::Expected 1 $loader jar, found ${#jars[@]}: ${jars[*]}"
+                            echo "All built jars:"
+                            find . -path '*/build/libs/*.jar'
+                            exit 1
+                        fi
+
+                        echo "$loader: ${jars[0]}"
+                        echo "$loader=${jars[0]}" >> "$GITHUB_OUTPUT"
+                        names+=("$(basename "${jars[0]}")")
+                    }
+
+                    names=()
+                    find_jar neoforge
+                    find_jar fabric
+
+                    if [ "${names[0]}" = "${names[1]}" ]; then
+                        echo "::error::Both jars are named ${names[0]}, add the loader to archivesName"
+                        exit 1
+                    fi
+
             -   name: Create draft GitHub release
                 env:
                     TAG: ${{ steps.version.outputs.tag }}
-                    PRERELEASE: ${{ steps.version.outputs.prerelease }}
+                    PRERELEASE: ${{ inputs.prerelease }}
                     HAS_DRAFT: ${{ steps.version.outputs.has_draft }}
+                    NEOFORGE_JAR: ${{ steps.jars.outputs.neoforge }}
+                    FABRIC_JAR: ${{ steps.jars.outputs.fabric }}
                 run: |
-                    mapfile -t jars < <(find . -path '*/build/libs/*.jar' \
-                        ! -path './common/*' ! -path './buildSrc/*' \
-                        ! -name '*-sources.jar' ! -name '*-javadoc.jar' ! -name '*-dev*.jar')
-
-                    if [ ${#jars[@]} -eq 0 ]; then
-                        echo "::error::No jars found"
-                        exit 1
-                    fi
-                    printf 'Attaching: %s\n' "${jars[@]}"
-
                     if [ "$HAS_DRAFT" = "true" ]; then
                         gh release delete "$TAG" --yes
                     fi
 
-                    gh release create "$TAG" "${jars[@]}" \
+                    gh release create "$TAG" "$NEOFORGE_JAR" "$FABRIC_JAR" \
                         --draft \
                         --title "[1.21.1] Broken Portals - $TAG" \
                         --generate-notes \
@@ -105,7 +130,10 @@ jobs:
                     VERSION_TYPE: ${{ steps.version.outputs.type }}
                     PROJECT_ID: '9sK22nid'
                     GAME_VERSIONS: '["1.21.1"]'
-                    DEPENDENCIES: '[]'
+                    NEOFORGE_JAR: ${{ steps.jars.outputs.neoforge }}
+                    FABRIC_JAR: ${{ steps.jars.outputs.fabric }}
+                    NEOFORGE_DEPENDENCIES: '[]'
+                    FABRIC_DEPENDENCIES: '[]'
                 run: |
                     api="https://api.modrinth.com/v2"
                     version="${TAG#v}"
@@ -121,19 +149,11 @@ jobs:
                         -H "$agent")
 
                     publish() {
-                        local loader="$1" dir="$2" number="$version+$1" jars data
+                        local loader="$1" jar="$2" deps="$3" number="$version+$1" data
 
                         if jq -e --arg n "$number" 'any(.[]; .version_number == $n)' <<< "$existing" >/dev/null; then
                             echo "$number is already on Modrinth, skipping"
                             return 0
-                        fi
-
-                        mapfile -t jars < <(find "$dir" -maxdepth 1 -name '*.jar' \
-                            ! -name '*-sources.jar' ! -name '*-javadoc.jar' ! -name '*-dev*.jar')
-
-                        if [ ${#jars[@]} -ne 1 ]; then
-                            echo "::error::Expected 1 jar in $dir, found ${#jars[@]}: ${jars[*]}"
-                            exit 1
                         fi
 
                         data=$(jq -n \
@@ -144,7 +164,7 @@ jobs:
                             --arg type "$VERSION_TYPE" \
                             --arg loader "$loader" \
                             --argjson games "$GAME_VERSIONS" \
-                            --argjson deps "$DEPENDENCIES" \
+                            --argjson deps "$deps" \
                             '{project_id: $project, name: $name, version_number: $number,
                               changelog: $changelog, version_type: $type, loaders: [$loader],
                               game_versions: $games, dependencies: $deps, featured: false,
@@ -154,10 +174,11 @@ jobs:
                             -H "Authorization: $MODRINTH_TOKEN" \
                             -H "$agent" \
                             --form-string "data=$data" \
-                            -F "file=@${jars[0]}"
+                            -F "file=@$jar"
                     }
 
-                    publish neoforge build/libs
+                    publish neoforge "$NEOFORGE_JAR" "$NEOFORGE_DEPENDENCIES"
+                    publish fabric "$FABRIC_JAR" "$FABRIC_DEPENDENCIES"
 
             -   name: Publish to Maven
                 run: ./gradlew publish
