@@ -37,6 +37,8 @@ interface PortalTerrain {
 
     fun endFace(lr: LevelRenderer)
 
+    fun drawTranslucent(eye: Vec3, draw: () -> Unit) = draw()
+
     fun interrupted() {}
 
     fun isSectionReady(lr: LevelRenderer, pos: BlockPos): Boolean

@@ -37,6 +37,8 @@ object VanillaTerrain : PortalTerrain {
     private var lastWarm = 0
     private var saved: ObjectArrayList<SectionRenderDispatcher.RenderSection>? = null
 
+    private var current: ObjectArrayList<SectionRenderDispatcher.RenderSection>? = null
+
     private var statCandidates = 0
     private var statChunkMissing = 0
     private var statUncompiled = 0
@@ -65,6 +67,9 @@ object VanillaTerrain : PortalTerrain {
         frame++
         statReused = 0
         compileBudget = MAX_COMPILES_PER_FRAME
+
+        TranslucentOrder.cleanUp(frame)
+
         if (lastRequested.size > 50_000) lastRequested.clear()
         if (cachedPasses.size > 128) cachedPasses.entries.removeIf { frame - it.value.frame >= PortalTerrain.REUSE_FRAMES }
     }
@@ -118,6 +123,9 @@ object VanillaTerrain : PortalTerrain {
             if (faceFrustum.isVisible(bounds) || twistBounds?.intersects(bounds) == true) face.add(s)
         }
 
+        face.sortWith(compareBy { distSqr(it.origin, vPos) })
+        current = face
+
         saved = acc.`bp$VisibleSections`()
         acc.`bp$SetVisibleSections`(face)
         return true
@@ -126,6 +134,13 @@ object VanillaTerrain : PortalTerrain {
     override fun endFace(lr: LevelRenderer) {
         saved?.let { (lr as LevelRendererAccessor).`bp$SetVisibleSections`(it) }
         saved = null
+        current = null
+    }
+
+    override fun drawTranslucent(eye: Vec3, draw: () -> Unit) {
+        val sections = current
+        val key = passKey
+        if (sections == null || key == null) draw() else TranslucentOrder.draw(sections, key, eye, frame, draw)
     }
 
     override fun isSectionReady(lr: LevelRenderer, pos: BlockPos): Boolean {

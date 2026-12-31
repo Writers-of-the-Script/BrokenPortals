@@ -1804,7 +1804,9 @@ object PortalRenderer {
 
             if (twist != null) PortalGeometryInterpolation.begin(twist, vPos, ctx.level)
             try {
-                ctx.acc.`bp$RenderSectionLayer`(RenderType.translucent(), vPos.x, vPos.y, vPos.z, vView, oblique)
+                ctx.terrain.drawTranslucent(vPos) {
+                    ctx.acc.`bp$RenderSectionLayer`(RenderType.translucent(), vPos.x, vPos.y, vPos.z, vView, oblique)
+                }
             } finally {
                 if (twist != null) PortalGeometryInterpolation.end()
             }
