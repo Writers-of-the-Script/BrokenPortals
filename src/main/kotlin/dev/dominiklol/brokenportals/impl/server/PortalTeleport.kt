@@ -228,7 +228,7 @@ object PortalTeleport {
             if (portal.isRemoved) return@mapNotNull null
             if (!portal.mounted) {
                 if (changed || (portal.apertureMask != null &&
-                    !portal.maskOpenAt(hit.from.lerp(end, hit.fraction), hit.plane))) return@mapNotNull null
+                        !portal.maskOpenAt(hit.from.lerp(end, hit.fraction), hit.plane))) return@mapNotNull null
                 return@mapNotNull hit
             }
             val start = PortalMotions.carryPoint(hit.from, hit.plane, portal.portalPlane)
@@ -354,10 +354,13 @@ object PortalTeleport {
         return t.vector(up).distanceToSqr(t.lookVector(up)) > 1e-8
     }
 
+    private fun turnsUp(t: PortalTransform): Boolean = t.vector(Vec3(0.0, 1.0, 0.0)).y < 0.99
+
     internal fun findExitPlacement(
         level: Level, entity: Entity, mapped: Vec3, exit: PortalPlane, side: Int,
         requireLoaded: Boolean = false,
         allowOutsideAperture: Boolean = false,
+        rolled: Boolean = false,
     ): Vec3? {
         val eye = mapped.add(PortalBody.eyeOffset(entity))
         val clearance = if (side == 0) Vec3.ZERO else {
@@ -365,9 +368,8 @@ object PortalTeleport {
             exit.normal.scale(side * push)
         }
         val preferred = mapped.add(clearance)
-        val fitted = if (allowOutsideAperture) preferred else
-            preferred.add(fitIntoOpening(PortalBody.bounds(entity, preferred), exit))
-        return PortalExitSpot.findNearMapped(level, entity, preferred, fitted, exit, side, requireLoaded, allowOutsideAperture)
+        val fitted = preferred.add(fitIntoOpening(PortalBody.bounds(entity, preferred), exit))
+        return PortalExitSpot.findNearMapped(level, entity, preferred, fitted, exit, side, requireLoaded, allowOutsideAperture, rolled)
     }
 
     private fun mappedFeet(
@@ -413,7 +415,7 @@ object PortalTeleport {
         val side = PortalExitSpot.sideFor(a, b, transform, PortalExitSpot.sideOf(exit, mappedEye, travel))
         val preferred = mappedFeet(level, player, a, b, transform, from, eye)
         val spot = findExitPlacement(level, player, preferred, exit, side, requireLoaded = level !== player.level(),
-            allowOutsideAperture = a.hasIndependentSize(b))
+            allowOutsideAperture = a.hasIndependentSize(b), rolled = turnsUp(transform))
             ?: return null
 
         return ClientExit(preferred, spot, side, limitVertical = hasVerticalRoll(transform))
@@ -576,7 +578,7 @@ object PortalTeleport {
             prior?.takeIf { it.distanceToSqr(eye) <= MAX_FRAME_STEP_SQR }?.let { a.crossingStart(it, eye) }?.takeIf { plane.crosses(it, eye) }
         } else null
         val move = if (relative != null) PortalPassHistory.Move(level, level.gameTime, relative, eye)
-            else recorded?.takeIf { plane.crosses(it.from, it.to) }
+        else recorded?.takeIf { plane.crosses(it.from, it.to) }
         val lastEye = Vec3(player.xo, player.yo, player.zo).add(PortalBody.eyeOffset(player))
 
         if (move == null || relative != null && recorded == null) {
@@ -623,7 +625,8 @@ object PortalTeleport {
         val through = transform.vector(plane.normal.scale(-entrySide))
         val side = PortalExitSpot.sideFor(a, b, transform, PortalExitSpot.sideOf(exit, transform.point(eye), through))
         val preferred = mappedFeet(dest, player, a, b, transform, move?.from ?: eye.subtract(travel), eye)
-        val pos = findExitPlacement(dest, player, preferred, exit, side, allowOutsideAperture = a.hasIndependentSize(b))
+        val pos = findExitPlacement(dest, player, preferred, exit, side, allowOutsideAperture = a.hasIndependentSize(b),
+            rolled = turnsUp(transform))
             ?: return rejectAtPlane(player, a, entrySide.toInt(), retryable = true)
 
         val motion = if (side != 0) PortalFling.exitVelocity(player, r.motion, exit.normal.scale(side.toDouble())) else r.motion

@@ -36,8 +36,29 @@ object PortalExitSpot {
 
     internal fun findNearMapped(
         level: Level, entity: Entity, preferred: Vec3, fitted: Vec3,
-        exit: PortalPlane, side: Int, requireLoaded: Boolean, allowOutsideAperture: Boolean = false,
+        exit: PortalPlane, side: Int, requireLoaded: Boolean, allowOutsideAperture: Boolean = false, rolled: Boolean = false,
     ): Vec3? = search(level, entity, preferred, fitted, exit, side, requireLoaded, allowOutsideAperture)
+        ?: fitted.takeIf { it.distanceToSqr(preferred) > 0.0 }
+            ?.let { search(level, entity, it, null, exit, side, requireLoaded, allowOutsideAperture) }
+        ?: if (rolled) raised(level, entity, fitted, exit, side, requireLoaded, allowOutsideAperture) else null
+
+    private fun raised(
+        level: Level, entity: Entity, fitted: Vec3, exit: PortalPlane, side: Int, requireLoaded: Boolean, allowOutsideAperture: Boolean,
+    ): Vec3? {
+        val bounds = PortalBody.bounds(entity, fitted)
+        val toCenter = exit.center.subtract(bounds.center)
+        val way = toCenter.subtract(exit.normal.scale(toCenter.dot(exit.normal)))
+        if (way.dot(PortalBody.up(entity)) <= 0.0) return null
+
+        val steps = ceil(sqrt(way.lengthSqr()) / STEP).toInt()
+        for (i in 1..steps) {
+            val move = way.scale(i.toDouble() / steps)
+            val feet = fitted.add(move)
+            val eye = feet.add(PortalBody.eyeOffset(entity))
+            if (fits(level, entity, feet, eye, bounds.move(move), exit, side, requireLoaded, allowOutsideAperture)) return feet
+        }
+        return null
+    }
 
     @JvmStatic
     @JvmOverloads
