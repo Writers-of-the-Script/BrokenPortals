@@ -35,6 +35,9 @@ import org.lwjgl.opengl.GL13
 import org.lwjgl.opengl.GL32
 import org.lwjgl.opengl.GL33
 import org.joml.Matrix3d
+import org.joml.Matrix4d
+import org.joml.Vector3d
+import org.joml.Vector4d
 import kotlin.math.*
 
 @JvmRecord
@@ -72,6 +75,78 @@ private data class RepeatLayer(
 @JvmRecord
 private data class RepeatPlan(val layers: List<RepeatLayer>, val tail: List<Vector3f>?, val picture: RepeatLayer? = null)
 
+private fun PortalRenderer.bentFrustum(
+    ctx: Ctx, twist: PortalGeometryInterpolation.Twist, eye: Vec3, rotation: Matrix4f, base: Matrix4f, crop: FloatArray,
+): Frustum {
+    val toScreen = Matrix4d(base).mul(Matrix4d(rotation))
+    val fromScreen = Matrix4d(toScreen).invert()
+
+    fun ray(x: Float, y: Float): Vector3d {
+        val near = fromScreen.transform(Vector4d(x.toDouble(), y.toDouble(), -1.0, 1.0))
+        val far = fromScreen.transform(Vector4d(x.toDouble(), y.toDouble(), 0.0, 1.0))
+        return Vector3d(far.x / far.w - near.x / near.w, far.y / far.w - near.y / near.w, far.z / far.w - near.z / near.w)
+    }
+
+    val rays = listOf(ray(crop[0], crop[1]), ray(crop[2], crop[1]), ray(crop[2], crop[3]), ray(crop[0], crop[3]))
+    val out = crop.copyOf()
+    var everything = false
+
+    for (field in PortalGeometryInterpolation.select(ctx.level, eye, twist)) {
+        val center = field.center.subtract(eye)
+        val at = center.dot(field.axis)
+        val axis = if (at < 0.0) field.axis.scale(-1.0) else field.axis
+        val u = if (abs(axis.y) > 0.5) Vec3(1.0, 0.0, 0.0) else Vec3(0.0, 1.0, 0.0)
+        val v = axis.cross(u)
+        val reach = field.length + PortalGeometryInterpolation.SEAM
+        val limit = field.radius + 2.0
+
+        val start = if (field == twist) abs(at) else max(abs(at) - reach, 0.0)
+
+        for (distance in doubleArrayOf(start, abs(at) + reach)) {
+            val middle = center.add(axis.scale(distance - abs(at)))
+            val radius = rays.maxOf { ray ->
+                val along = ray.x * axis.x + ray.y * axis.y + ray.z * axis.z
+                if (along <= 1e-6 * ray.length()) limit
+                else Vec3(ray.x, ray.y, ray.z).scale(distance / along).distanceTo(middle)
+            }.coerceAtMost(limit) * 1.25 // The bends of both portals add up in short rooms.
+
+            for (a in doubleArrayOf(-radius, radius)) for (b in doubleArrayOf(-radius, radius)) {
+                val p = middle.add(u.scale(a)).add(v.scale(b))
+                val q = toScreen.transform(Vector4d(p.x, p.y, p.z, 1.0))
+                if (q.w < 0.05) {
+                    everything = everything || field == twist || abs(at) <= reach
+                    continue
+                }
+                out[0] = min(out[0], (q.x / q.w).toFloat())
+                out[1] = min(out[1], (q.y / q.w).toFloat())
+                out[2] = max(out[2], (q.x / q.w).toFloat())
+                out[3] = max(out[3], (q.y / q.w).toFloat())
+            }
+        }
+    }
+
+    val cull = if (everything || out.any { !it.isFinite() }) twistCullProjection(base) else {
+        val w = max(out[2] - out[0], 1e-4f) * 1.02f
+        val h = max(out[3] - out[1], 1e-4f) * 1.02f
+        Matrix4f().m00(2f / w).m11(2f / h).m30(-(out[0] + out[2]) / w).m31(-(out[1] + out[3]) / h).mul(base)
+    }
+    return Frustum(rotation, cull).also { it.prepare(eye.x, eye.y, eye.z) }
+}
+
+private fun boundsFor(ctx: Ctx, twist: PortalGeometryInterpolation.Twist?): AABB? =
+    twist?.bounds()?.takeIf { ctx.terrain === VanillaTerrain }
+
+private inline fun <T> PortalRenderer.withBentIrisCulling(ctx: Ctx, bent: Boolean, draw: () -> T): T {
+    if (!bent) return draw()
+    val saved = irisCullProjection
+    irisCullProjection = twistCullProjection(withFarScaled(ctx.baseProjection))
+    try {
+        return draw()
+    } finally {
+        irisCullProjection = saved
+    }
+}
+
 private fun PortalRenderer.repeatLayers(ctx: Ctx, view: View, job: Job, first: ProjectedFace): RepeatPlan {
     val layers = ArrayList<RepeatLayer>()
     val bounds = first.pixelBounds?.copyOf() ?: return RepeatPlan(layers, null)
@@ -82,6 +157,7 @@ private fun PortalRenderer.repeatLayers(ctx: Ctx, view: View, job: Job, first: P
     var eye = view.pos
     var opening = first.polygon
     val backed = wallBacking(job, view.pos)
+    val twist = geometryTwist(job)
     repeat((maxDepth - view.depth).coerceIn(0, 254)) {
         eye = job.transform.point(eye)
         rotation = job.transform.viewMatrix(rotation)
@@ -91,8 +167,12 @@ private fun PortalRenderer.repeatLayers(ctx: Ctx, view: View, job: Job, first: P
         } else obliqueProjection(base, rotation, job.planeB, eye)
             ?: return RepeatPlan(layers, opening.takeIf { layers.isNotEmpty() })
 
-        val frustum = cropFrustum(rotation, base, bounds[0] * 2f / w - 1f, bounds[2] * 2f / w - 1f,
-            bounds[1] * 2f / h - 1f, bounds[3] * 2f / h - 1f, eye)
+        val left = bounds[0] * 2f / w - 1f
+        val right = bounds[2] * 2f / w - 1f
+        val bottom = bounds[1] * 2f / h - 1f
+        val top = bounds[3] * 2f / h - 1f
+        val frustum = if (twist == null) cropFrustum(rotation, base, left, right, bottom, top, eye)
+        else bentFrustum(ctx, twist, eye, rotation, base, floatArrayOf(left, bottom, right, top))
 
         layers.add(RepeatLayer(eye, rotation, projection, opening,
             intArrayOf(bounds[0], bounds[1], bounds[2] - bounds[0], bounds[3] - bounds[1]), frustum))
@@ -216,7 +296,7 @@ private var stencilPassActive = false
 internal fun PortalRenderer.drawRepeatedTerrain(ctx: Ctx, view: View, job: Job): Boolean {
     if (!repeatedTerrainRecursion || (irisMode && !IrisPortalFrames.hasDepth) || ctx.world != null ||
         view.foreign != 0 || debugStage < 4 ||
-        geometryTwist(job) != null || PortalStencilTarget.repeatTargetUnsupported) return false
+        PortalStencilTarget.repeatTargetUnsupported) return false
     val entry = job.a ?: return false
     if (!samePortal(entry, view.via?.a)) return false
 
@@ -384,6 +464,8 @@ private fun PortalRenderer.drawRepeatLayers(
     val sky = skyTarget?.takeIf { skyFrame == frame }?.colorTextureId
     val skyFill = sky.takeIf { view.unrotated && job.transform.isTranslation }
     val prepared = arrayOfNulls<Any?>(layers.size)
+    val twist = geometryTwist(job)
+    val twistBounds = boundsFor(ctx, twist)
 
     try {
         target.bindWrite(true)
@@ -401,7 +483,7 @@ private fun PortalRenderer.drawRepeatLayers(
         else plan.picture?.takeIf {
             drawPicture(ctx, view, job, it, view.depth + layers.size, layers.size, plan.tail, target, shared, recursive, fog,
                 fogColor, layerFog?.lastOrNull())
-        }?.let { PortalEndImage.copyOf(target, it.rect) }
+        }?.let { PortalEndImage.copyOf(target, it.rect, depth = true) }
         if (plan.picture != null) {
             target.bindWrite(true)
             GL11.glEnable(GL11.GL_STENCIL_TEST)
@@ -428,8 +510,10 @@ private fun PortalRenderer.drawRepeatLayers(
                 RenderSystem.depthMask(true)
                 val out = targetFor(view.depth + 1, view.target, 1f)
                 withCameraAt(ctx.camera, layer.eye, layer.rotation) {
-                    irisDestinationBody(ctx.withBaseProjection(layer.projection), out, layer.eye,
-                        layer.rotation, job, depth, stencilCopy = true, portalRect = layer.rect)
+                    withBentIrisCulling(ctx, twist != null) {
+                        irisDestinationBody(ctx.withBaseProjection(layer.projection), out, layer.eye,
+                            layer.rotation, job, depth, stencilCopy = true, portalRect = layer.rect)
+                    }
                 }
                 if (!IrisPortalFrames.hasDepth) return false
                 target.bindWrite(true)
@@ -466,12 +550,12 @@ private fun PortalRenderer.drawRepeatLayers(
             val p = layer.eye
             if (!shared) {
                 ctx.terrain.setPass(layerKey(view, job, index), layer.rotation, recursive)
-                prepared[index] = ctx.terrain.prepare(ctx.lr, ctx.level, p, layer.frustum, null)
-                if (!ctx.terrain.beginFace(ctx.lr, ctx.level, p, layer.frustum, prepared[index], job.planeB, null)) return false
+                prepared[index] = ctx.terrain.prepare(ctx.lr, ctx.level, p, layer.frustum, twistBounds)
+                if (!ctx.terrain.beginFace(ctx.lr, ctx.level, p, layer.frustum, prepared[index], job.planeB, twistBounds)) return false
             }
             try {
                 withCameraAt(ctx.camera, p, layer.rotation) {
-                    drawLayerOpaque(ctx, job, layer, depth, index, target)
+                    drawLayerOpaque(ctx, job, layer, depth, index, target, twist = twist)
                 }
             } finally {
                 if (!shared) ctx.terrain.endFace(ctx.lr)
@@ -554,10 +638,10 @@ private fun PortalRenderer.pictureRoom(
     val halfX = (ceil((box[2] - box[0]) * sx * 0.25f * w).toInt() + 2).coerceAtMost(w / 2)
     val halfY = (ceil((box[3] - box[1]) * sy * 0.25f * h).toInt() + 2).coerceAtMost(h / 2)
 
-    val cull = Matrix4f(window).mul(withFarScaled(ctx.baseProjection))
-    val bent = geometryTwist(job) != null && ctx.terrain !== VanillaTerrain
-    val frustum = Frustum(rotation, if (bent) twistCullProjection(cull) else cull)
-        .also { it.prepare(eye.x, eye.y, eye.z) }
+    val base = withFarScaled(ctx.baseProjection)
+    val twist = geometryTwist(job)
+    val frustum = if (twist != null) bentFrustum(ctx, twist, eye, rotation, base, box)
+    else Frustum(rotation, Matrix4f(window).mul(base)).also { it.prepare(eye.x, eye.y, eye.z) }
     return RepeatLayer(eye, rotation, Matrix4f(window).mul(projection), opening,
         intArrayOf(w / 2 - halfX, h / 2 - halfY, halfX * 2, halfY * 2), frustum)
 }
@@ -602,7 +686,7 @@ internal fun PortalRenderer.closeWithRoom(ctx: Ctx, view: View, job: Job, openin
             RenderSystem.enableDepthTest()
             if (drawPicture(ctx, view, job, room, view.depth, view.depth, opening, target, false, recursive, fog, fogColor,
                     roomFog)) {
-                image = PortalEndImage.copyOf(target, room.rect)
+                image = PortalEndImage.copyOf(target, room.rect, depth = true)
             }
         }
     } finally {
@@ -631,7 +715,8 @@ internal fun PortalRenderer.closeWithRoom(ctx: Ctx, view: View, job: Job, openin
     val entrance = PortalEndImage.quad(corners.map(job.transform::point), room.eye, room.rotation, room.projection)
     return withImageState {
         PortalEndImage.draw(opening, PortalEndImage.quad(corners, view.pos, view.view, view.projection), entrance, next, picture,
-            PortalEndImage.boundsOf(room.rect, picture), PortalMaskProjection.of(view, job), markedHoles = true)
+            PortalEndImage.boundsOf(room.rect, picture), PortalMaskProjection.of(view, job), markedHoles = true,
+            rays = PortalEndImage.rays(corners, job.transform, room.eye, room.rotation, room.projection))
     }
 }
 
@@ -678,7 +763,8 @@ private fun PortalRenderer.closeWithImage(
     RenderSystem.disableBlend()
     RenderSystem.disableCull()
     PortalEndImage.draw(tail, quad(layers.size), picture, next, image, PortalEndImage.boundsOf(rect, image), mask,
-        markedHoles = copied != null)
+        markedHoles = copied != null, rays = if (room == null || copied == null) null
+        else PortalEndImage.rays(job.planeA.corners, job.transform, room.eye, room.rotation, room.projection))
 }
 
 private fun PortalRenderer.drawPicture(
@@ -691,7 +777,7 @@ private fun PortalRenderer.drawPicture(
     val projection = room.projection
 
     val twist = geometryTwist(job)
-    val twistBounds = twist?.bounds()
+    val twistBounds = boundsFor(ctx, twist)
 
     applyScissor(room.rect)
     clearLayers(fogColor)
@@ -759,14 +845,16 @@ private fun PortalRenderer.irisPicture(ctx: Ctx, view: View, job: Job, room: Rep
     val out = targetFor(view.depth + 1, view.target, 1f)
 
     withCameraAt(ctx.camera, room.eye, room.rotation) {
-        irisDestinationBody(ctx.withBaseProjection(room.projection), out, room.eye, room.rotation, job, depth,
-            stencilCopy = true, portalRect = room.rect)
+        withBentIrisCulling(ctx, geometryTwist(job) != null) {
+            irisDestinationBody(ctx.withBaseProjection(room.projection), out, room.eye, room.rotation, job, depth,
+                stencilCopy = true, portalRect = room.rect)
+        }
     }
 
     if (out.width != view.target.width || out.height != view.target.height) return null
     if (!IrisPortalFrames.hasDepth || !markHoles(view, job, room, out, fog)) return null
 
-    return PortalEndImage.copyOf(out, room.rect)
+    return PortalEndImage.copyOf(out, room.rect, depth = true)
 }
 
 private fun PortalRenderer.drawLayerParticles(ctx: Ctx, job: Job, layer: RepeatLayer, target: TextureTarget) {
@@ -885,6 +973,8 @@ private fun PortalRenderer.drawLayersTranslucent(
     prepared: Array<Any?>, recursive: PortalTerrain.RecursivePass, fog: Fog, target: TextureTarget,
     layerFog: Array<FloatArray?>?,
 ) {
+    val twist = geometryTwist(job)
+    val twistBounds = boundsFor(ctx, twist)
     ctx.mc.profiler.push("repeated_translucent_particles")
 
     try {
@@ -920,12 +1010,12 @@ private fun PortalRenderer.drawLayersTranslucent(
 
             val terrain = repeatedTranslucent && (shared || run {
                 ctx.terrain.setPass(layerKey(view, job, index), rotation, recursive)
-                ctx.terrain.beginFace(ctx.lr, ctx.level, p, frustum, prepared[index], job.planeB, null)
+                ctx.terrain.beginFace(ctx.lr, ctx.level, p, frustum, prepared[index], job.planeB, twistBounds)
             })
 
             try {
                 withCameraAt(ctx.camera, p, rotation) {
-                    if (terrain) {
+                    if (terrain) interpolated(ctx, twist, p) {
                         ctx.acc.`bp$RenderSectionLayer`(RenderType.translucent(), p.x, p.y, p.z, rotation, projection)
                         ctx.acc.`bp$RenderSectionLayer`(RenderType.tripwire(), p.x, p.y, p.z, rotation, projection)
                     }

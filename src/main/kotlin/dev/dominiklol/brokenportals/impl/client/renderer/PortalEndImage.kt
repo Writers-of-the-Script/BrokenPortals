@@ -8,6 +8,7 @@ import com.mojang.blaze3d.vertex.BufferUploader
 import com.mojang.logging.LogUtils
 import dev.dominiklol.brokenportals.impl.block.PortalControllerBlockEntity
 import dev.dominiklol.brokenportals.impl.block.PortalMask
+import dev.dominiklol.brokenportals.api.PortalTransform
 import net.minecraft.client.Minecraft
 import net.minecraft.client.renderer.GameRenderer
 import net.minecraft.world.phys.Vec3
@@ -63,6 +64,14 @@ internal object PortalEndImage {
     private var uMaskSize = -1
     private var uMaskImage = -1
     private var uPlaneToMask = -1
+    private var uExact = -1
+    private var uThrough = -1
+    private var uRoomToImage = -1
+    private var uEye = -1
+    private var uDepthImage = -1
+    private var depthImage = 0
+    private var depthWidth = 0
+    private var depthHeight = 0
     private var failed = false
 
     private const val VERTEX = """
@@ -91,6 +100,11 @@ internal object PortalEndImage {
     uniform mat3 PlaneToMask;
     uniform int MaskSize;
     uniform sampler2D MaskImage;
+    uniform bool Exact;
+    uniform mat4 Through;
+    uniform mat4 RoomToImage;
+    uniform vec3 Eye;
+    uniform sampler2D DepthImage;
     out vec4 fragColor;
 
     bool closed(vec2 plane) {
@@ -137,6 +151,90 @@ internal object PortalEndImage {
         return !MarkedHoles || pixelAt(p).a < 0.5;
     }
 
+    vec3 inRoom(vec3 p) {
+        vec4 q = RoomToImage * vec4(p, 1.0);
+        vec3 at = q.xyz / q.w * 0.5 + 0.5;
+        return vec3(clamp(at.xy, Bounds.xy, Bounds.zw), at.z);
+    }
+
+    vec4 colorAt(vec2 image) {
+        return texelFetch(Image, ivec2(image * vec2(textureSize(Image, 0))), 0);
+    }
+
+    bool behind(vec3 image) {
+        return image.z > texelFetch(DepthImage, ivec2(image.xy * vec2(textureSize(DepthImage, 0))), 0).r;
+    }
+
+    vec4 follow(vec2 at) {
+        vec3 dir = vec3(at, 0.0) - Eye;
+        dir /= max(max(abs(dir.x), abs(dir.y)), abs(dir.z));
+        vec3 from = vec3(at, 0.0);
+        float end = -1.0;
+        bool masked = false;
+
+        for (int i = 0; i < 1024; i++) {
+            from = (Through * vec4(from.xy, 0.0, 1.0)).xyz;
+            dir = (Through * vec4(dir, 0.0)).xyz;
+            end = -from.z / dir.z;
+            if (!(end > 0.0) || end > 1e6) {
+                end = -1.0;
+                break;
+            }
+            vec2 next = from.xy + dir.xy * end;
+            if (any(lessThan(next, vec2(0.0))) || any(greaterThan(next, vec2(1.0)))) break;
+            if (closed(next)) {
+                masked = true;
+                break;
+            }
+            if (colorAt(inRoom(vec3(clamp(next, Margin, 1.0 - Margin), 0.0)).xy).a >= 0.5) break;
+            from = vec3(next, 0.0);
+        }
+        if (end < 0.0) end = 8.0;
+
+        vec4 seen = vec4(0.0);
+        float before = 0.0;
+        for (int i = 1; i <= 40; i++) {
+            float t = i <= 28 ? end * float(i) / 28.0 : end * exp2(float(i - 28) * 0.5);
+            vec3 image = inRoom(from + dir * t);
+            if (behind(image)) {
+                float hit = t;
+                for (int j = 0; j < 6; j++) {
+                    float middle = (before + hit) * 0.5;
+                    if (behind(inRoom(from + dir * middle))) hit = middle;
+                    else before = middle;
+                }
+                vec4 color = colorAt(inRoom(from + dir * hit).xy);
+                if (masked) return vec4(color.rgb, 1.0);
+                return color.a >= 0.5 || seen.a == 0.0 ? color : seen;
+            }
+            vec4 color = colorAt(image.xy);
+            if (color.a >= 0.5) seen = color;
+            else if (masked && i > 28) seen = vec4(color.rgb, 1.0);
+            before = t;
+        }
+        return seen;
+    }
+
+    void exact() {
+        vec3 sum = vec3(0.0);
+        vec3 rest = vec3(0.0);
+        float walls = 0.0;
+        float others = 0.0;
+        for (int i = 0; i < 4; i++) for (int j = 0; j < 4; j++) {
+            vec2 offset = (vec2(float(i), float(j)) + 0.5) / 4.0 - 0.5;
+            vec4 color = follow(clamp(apply(ToPlane, screenPos + Pixel * offset), 0.0, 1.0));
+            if (color.a >= 0.9) {
+                sum += color.rgb;
+                walls += 1.0;
+            } else if (color.a >= 0.5) {
+                rest += color.rgb;
+                others += 1.0;
+            }
+        }
+        if (walls + others == 0.0) fragColor = vec4(wallAt(apply(ToPlane, screenPos)).rgb, 1.0);
+        else fragColor = vec4(walls > 0.0 ? sum / walls : rest / others, 1.0);
+    }
+
     void main() {
         if (!((ToPlane * vec3(screenPos, 1.0)).z > 0.0)) discard;
 
@@ -144,6 +242,10 @@ internal object PortalEndImage {
         vec2 atX = apply(ToPlane, screenPos + vec2(Pixel.x, 0.0));
         vec2 atY = apply(ToPlane, screenPos + vec2(0.0, Pixel.y));
         if (closed(at)) discard;
+        if (Exact) {
+            exact();
+            return;
+        }
 
         for (int i = 0; i < 1024; i++) {
             vec2 next = apply(Deeper, at);
@@ -237,6 +339,11 @@ internal object PortalEndImage {
         uMaskSize = GL20.glGetUniformLocation(p, "MaskSize")
         uMaskImage = GL20.glGetUniformLocation(p, "MaskImage")
         uPlaneToMask = GL20.glGetUniformLocation(p, "PlaneToMask")
+        uExact = GL20.glGetUniformLocation(p, "Exact")
+        uThrough = GL20.glGetUniformLocation(p, "Through")
+        uRoomToImage = GL20.glGetUniformLocation(p, "RoomToImage")
+        uEye = GL20.glGetUniformLocation(p, "Eye")
+        uDepthImage = GL20.glGetUniformLocation(p, "DepthImage")
 
         vao = GL30.glGenVertexArrays()
         vbo = GL15.glGenBuffers()
@@ -272,6 +379,56 @@ internal object PortalEndImage {
             rect[0], rect[1], x1, y1, rect[0], rect[1], x1, y1, GL11.GL_COLOR_BUFFER_BIT, GL11.GL_NEAREST
         )
         GlStateManager._glBindFramebuffer(GL30.GL_FRAMEBUFFER, 0)
+    }
+
+    private fun copyDepth(source: RenderTarget, rect: IntArray) {
+        val unit = GlStateManager._getActiveTexture()
+        RenderSystem.activeTexture(GL13.GL_TEXTURE1)
+        val previous = GL11.glGetInteger(GL11.GL_TEXTURE_BINDING_2D)
+
+        if (depthImage == 0) depthImage = GL11.glGenTextures()
+
+        GL11.glBindTexture(GL11.GL_TEXTURE_2D, depthImage)
+
+        if (depthWidth != source.width || depthHeight != source.height) {
+            depthWidth = source.width
+            depthHeight = source.height
+            GL11.glTexImage2D(GL11.GL_TEXTURE_2D, 0, GL14.GL_DEPTH_COMPONENT24, depthWidth, depthHeight, 0,
+                GL11.GL_DEPTH_COMPONENT, GL11.GL_UNSIGNED_INT, null as java.nio.ByteBuffer?)
+            GL11.glTexParameteri(GL11.GL_TEXTURE_2D, GL11.GL_TEXTURE_MIN_FILTER, GL11.GL_NEAREST)
+            GL11.glTexParameteri(GL11.GL_TEXTURE_2D, GL11.GL_TEXTURE_MAG_FILTER, GL11.GL_NEAREST)
+            GL11.glTexParameteri(GL11.GL_TEXTURE_2D, GL12.GL_TEXTURE_MAX_LEVEL, 0)
+            GL11.glTexParameteri(GL11.GL_TEXTURE_2D, GL14.GL_TEXTURE_COMPARE_MODE, GL11.GL_NONE)
+        }
+
+        GlStateManager._glBindFramebuffer(GL30.GL_READ_FRAMEBUFFER, source.frameBufferId)
+        GL11.glCopyTexSubImage2D(GL11.GL_TEXTURE_2D, 0, rect[0], rect[1], rect[0], rect[1], rect[2], rect[3])
+        GlStateManager._glBindFramebuffer(GL30.GL_FRAMEBUFFER, 0)
+        GL11.glBindTexture(GL11.GL_TEXTURE_2D, previous)
+        RenderSystem.activeTexture(unit)
+    }
+
+    class Rays(val through: FloatArray, val roomToImage: FloatArray, val eye: FloatArray)
+
+    fun rays(corners: List<Vec3>, transform: PortalTransform, eye: Vec3, rotation: Matrix4f, projection: Matrix4f): Rays? {
+        val origin = corners[0]
+        val right = corners[1].subtract(origin)
+        val up = corners[3].subtract(origin)
+        val away = right.cross(up).normalize().scale(right.length())
+
+        fun matrix(x: Vec3, y: Vec3, z: Vec3, at: Vec3) = Matrix4d(
+            x.x, x.y, x.z, 0.0, y.x, y.y, y.z, 0.0, z.x, z.y, z.z, 0.0, at.x, at.y, at.z, 1.0,
+        )
+
+        val toPlane = matrix(right, up, away, Vec3.ZERO).invert()
+        val through = Matrix4d(toPlane).mul(matrix(transform.vector(right), transform.vector(up), transform.vector(away),
+            transform.point(origin).subtract(origin)))
+        val roomToImage = Matrix4d(projection).mul(Matrix4d(rotation)).mul(matrix(right, up, away, origin.subtract(eye)))
+        val from = toPlane.transform(Vector4d(eye.x - origin.x, eye.y - origin.y, eye.z - origin.z, 1.0))
+
+        fun floats(m: Matrix4d) = m.get(FloatArray(16))
+        val out = Rays(floats(through), floats(roomToImage), floatArrayOf(from.x.toFloat(), from.y.toFloat(), from.z.toFloat()))
+        return out.takeIf { r -> (r.through + r.roomToImage + r.eye).all { it.isFinite() } }
     }
 
     fun boundsOf(rect: IntArray, target: RenderTarget): FloatArray {
@@ -336,7 +493,7 @@ internal object PortalEndImage {
 
     fun draw(
         poly: List<Vector3f>, last: Matrix3d, picture: Matrix3d, next: Matrix3d, image: RenderTarget, bounds: FloatArray,
-        mask: PortalMaskProjection?, markedHoles: Boolean = false,
+        mask: PortalMaskProjection?, markedHoles: Boolean = false, rays: Rays? = null,
     ): Boolean {
         if (poly.size < 3 || !ensure()) return false
         val toPlane = floats(Matrix3d(last).invert()) ?: return false
@@ -383,11 +540,23 @@ internal object PortalEndImage {
                 )
             }
 
+            RenderSystem.activeTexture(GL13.GL_TEXTURE1)
+            val previousDepth = GL11.glGetInteger(GL11.GL_TEXTURE_BINDING_2D)
+            if (rays != null) GL11.glBindTexture(GL11.GL_TEXTURE_2D, depthImage)
+
             RenderSystem.activeTexture(GL13.GL_TEXTURE0)
             RenderSystem.bindTexture(image.colorTextureId)
             GL20.glUseProgram(program)
             GL20.glUniform1i(uImage, 0)
             GL20.glUniform1i(uMaskImage, 2)
+            GL20.glUniform1i(uDepthImage, 1)
+            GL20.glUniform1i(uExact, if (rays != null) 1 else 0)
+
+            if (rays != null) {
+                GL20.glUniformMatrix4fv(uThrough, false, rays.through)
+                GL20.glUniformMatrix4fv(uRoomToImage, false, rays.roomToImage)
+                GL20.glUniform3fv(uEye, rays.eye)
+            }
 
             val custom = mask?.source as? PortalMask.Custom
 
@@ -409,6 +578,8 @@ internal object PortalEndImage {
             GL30.glBindVertexArray(0)
             GL15.glBindBuffer(GL15.GL_ARRAY_BUFFER, 0)
 
+            RenderSystem.activeTexture(GL13.GL_TEXTURE1)
+            GL11.glBindTexture(GL11.GL_TEXTURE_2D, previousDepth)
             RenderSystem.activeTexture(GL13.GL_TEXTURE2)
             RenderSystem.bindTexture(previous)
             RenderSystem.activeTexture(GL13.GL_TEXTURE0)
@@ -420,7 +591,8 @@ internal object PortalEndImage {
         return true
     }
 
-    fun copyOf(target: RenderTarget, rect: IntArray): RenderTarget {
+    fun copyOf(target: RenderTarget, rect: IntArray, depth: Boolean = false): RenderTarget {
+        if (depth) copyDepth(target, rect)
         val image = imageLike(target, scratch).also { scratch = it }
         copy(target, image, rect)
         return image
@@ -481,5 +653,9 @@ internal object PortalEndImage {
         remembered.clear()
         scratch?.destroyBuffers()
         scratch = null
+        if (depthImage != 0) GL11.glDeleteTextures(depthImage)
+        depthImage = 0
+        depthWidth = 0
+        depthHeight = 0
     }
 }

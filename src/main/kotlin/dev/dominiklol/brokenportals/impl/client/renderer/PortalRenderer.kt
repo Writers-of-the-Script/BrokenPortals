@@ -127,7 +127,7 @@ object PortalRenderer {
 
     internal var irisMode = false
 
-    private var irisCullProjection: Matrix4f? = null
+    internal var irisCullProjection: Matrix4f? = null
 
     @JvmRecord
     private data class PendingIris(
