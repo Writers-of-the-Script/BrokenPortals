@@ -14,6 +14,7 @@ import net.minecraft.world.phys.Vec3
 import org.joml.Matrix3d
 import org.joml.Matrix4d
 import org.joml.Matrix4f
+import org.joml.Vector2d
 import org.joml.Vector3f
 import org.joml.Vector3d
 import org.joml.Vector4d
@@ -165,7 +166,7 @@ internal object PortalEndImage {
                 tap = next;
             }
             vec4 color = MarkedHoles ? wallAt(tap) : vec4(texture(Image, onImage(tap)).rgb, 1.0);
-            // Alpha is 0 in the next opening and 0.75 where nothing was drawn, which can also be right next to a wall.
+
             if (color.a < 0.9) rest += color.rgb;
             else {
                 sum += color.rgb;
@@ -303,18 +304,32 @@ internal object PortalEndImage {
         return out
     }
 
-    fun wallShare(entrance: FloatArray?, next: FloatArray?): Float {
-        if (entrance == null || next == null) return 0f
-        fun share(low: Int, high: Int) = (1f - (next[high] - next[low]) / max(1e-6f, entrance[high] - entrance[low])) * 0.5f
-        return min(share(0, 2), share(1, 3)).coerceIn(0f, 0.5f)
+    private fun corners(quad: Matrix3d, width: Int, height: Int): List<Vector2d>? = listOf(0 to 0, 1 to 0, 1 to 1, 0 to 1).map { [x, y] ->
+        val p = quad.transform(Vector3d(x.toDouble(), y.toDouble(), 1.0))
+        if (p.z <= 1e-6) return null
+        Vector2d(p.x / p.z * 0.5 * width, p.y / p.z * 0.5 * height)
     }
 
-    fun thinnestWall(entrance: FloatArray, next: FloatArray, width: Int, height: Int): Float {
-        val sides = floatArrayOf(
-            (next[0] - entrance[0]) * width, (entrance[2] - next[2]) * width,
-            (next[1] - entrance[1]) * height, (entrance[3] - next[3]) * height,
-        )
-        return sides.filter { it > 0f }.minOrNull()?.times(0.5f) ?: 0f
+    fun wallShare(entrance: Matrix3d, next: Matrix3d, width: Int, height: Int): Float {
+        fun around(quad: Matrix3d): Double? =
+            corners(quad, width, height)?.let { c -> c.indices.sumOf { c[it].distance(c[(it + 1) % 4]) } }
+        val outer = around(entrance) ?: return 0f
+        val inner = around(next) ?: return 0f
+        return ((1.0 - inner / max(1e-6, outer)) * 0.5).coerceIn(0.0, 0.5).toFloat()
+    }
+
+    fun thinnestWall(entrance: Matrix3d, next: Matrix3d, width: Int, height: Int): Float {
+        val outer = corners(entrance, width, height) ?: return 0f
+        val inner = corners(next, width, height) ?: return 0f
+        val middle = outer.fold(Vector2d()) { sum, c -> sum.add(c) }.mul(0.25)
+        return outer.indices.mapNotNull { i ->
+            val a = outer[i]
+            val edge = Vector2d(outer[(i + 1) % 4]).sub(a)
+            if (edge.lengthSquared() < 1e-12) return@mapNotNull null
+            val inward = Vector2d(-edge.y, edge.x).normalize()
+            if (Vector2d(middle).sub(a).dot(inward) < 0.0) inward.negate()
+            inner.minOf { Vector2d(it).sub(a).dot(inward) }.takeIf { it > 0.0 }
+        }.minOrNull()?.toFloat() ?: 0f
     }
 
     fun onScreen(quad: Matrix3d): Boolean = box(quad)?.all { abs(it) <= 1f } == true
@@ -334,7 +349,9 @@ internal object PortalEndImage {
                 m[6].toDouble(), m[7].toDouble(), m[8].toDouble(),
             ).mul(last)) ?: return false
         }
-        val wall = wallShare(box(picture), box(next))
+
+        val wall = wallShare(picture, next, image.width, image.height)
+
         fun edge(quad: Matrix3d): Float? {
             val b = box(quad) ?: return null
             val x = EDGE_PIXELS / max(1f, (b[2] - b[0]) * 0.5f * image.width)

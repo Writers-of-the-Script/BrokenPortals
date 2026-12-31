@@ -536,27 +536,27 @@ private fun PortalRenderer.withPicture(ctx: Ctx, view: View, job: Job, plan: Rep
 private fun PortalRenderer.pictureRoom(
     ctx: Ctx, screen: RenderTarget, job: Job, eye: Vec3, rotation: Matrix4f, projection: Matrix4f, opening: List<Vector3f>,
 ): RepeatLayer? {
-    val box = PortalEndImage.box(PortalEndImage.quad(job.planeA.corners.map(job.transform::point), eye, rotation, projection))
-        ?: return null
+    val entrance = PortalEndImage.quad(job.planeA.corners.map(job.transform::point), eye, rotation, projection)
+    val box = PortalEndImage.box(entrance) ?: return null
     val w = screen.width
     val h = screen.height
 
     val screenPixels = max(1f, max((box[2] - box[0]) * w, (box[3] - box[1]) * h) * 0.5f)
-
-    val next = PortalEndImage.box(PortalEndImage.quad(job.planeA.corners, eye, rotation, projection))
-    val wallPixels = PortalEndImage.wallShare(box, next) * min((box[2] - box[0]) * w, (box[3] - box[1]) * h) * 0.5f
-    val sidePixels = if (next == null) 0f else PortalEndImage.thinnestWall(box, next, w, h)
+    val next = PortalEndImage.quad(job.planeA.corners, eye, rotation, projection)
+    val wallPixels = PortalEndImage.wallShare(entrance, next, w, h) * min((box[2] - box[0]) * w, (box[3] - box[1]) * h) * 0.5f
+    val sidePixels = PortalEndImage.thinnestWall(entrance, next, w, h)
     val forWalls = if (wallPixels > 0f) PICTURE_MIN_WALL_PIXELS / wallPixels else 0f
     val forSides = if (sidePixels > 0f) PICTURE_MIN_SIDE_PIXELS / sidePixels else 0f
     val scale = maxOf(PICTURE_SCALE, PICTURE_MIN_PIXELS / screenPixels, max(forWalls, forSides))
-
     val sx = min(scale, 1.96f / max(1e-4f, box[2] - box[0]))
     val sy = min(scale, 1.96f / max(1e-4f, box[3] - box[1]))
     val window = Matrix4f().m00(sx).m11(sy).m30(-(box[0] + box[2]) * 0.5f * sx).m31(-(box[1] + box[3]) * 0.5f * sy)
     val halfX = (ceil((box[2] - box[0]) * sx * 0.25f * w).toInt() + 2).coerceAtMost(w / 2)
     val halfY = (ceil((box[3] - box[1]) * sy * 0.25f * h).toInt() + 2).coerceAtMost(h / 2)
 
-    val frustum = Frustum(rotation, Matrix4f(window).mul(withFarScaled(ctx.baseProjection)))
+    val cull = Matrix4f(window).mul(withFarScaled(ctx.baseProjection))
+    val bent = geometryTwist(job) != null && ctx.terrain !== VanillaTerrain
+    val frustum = Frustum(rotation, if (bent) twistCullProjection(cull) else cull)
         .also { it.prepare(eye.x, eye.y, eye.z) }
     return RepeatLayer(eye, rotation, Matrix4f(window).mul(projection), opening,
         intArrayOf(w / 2 - halfX, h / 2 - halfY, halfX * 2, halfY * 2), frustum)
@@ -573,7 +573,7 @@ internal fun PortalRenderer.closeWithRoom(ctx: Ctx, view: View, job: Job, openin
     val entry = job.a ?: return false
     if (!entry.noFog || entry.isInfinite || job.mirror || job.world != null || ctx.world != null ||
         view.foreign != 0 || debugStage < 4 || opening.size < 3 || !samePortal(entry, view.via?.a) ||
-        geometryTwist(job) != null || stencilPassActive || ImmPtlCompat.isRenderingPortal()) return false
+        stencilPassActive || ImmPtlCompat.isRenderingPortal()) return false
     if (endRoomsFrame != frame) {
         endRoomsFrame = frame
         endRooms = 0
@@ -657,7 +657,6 @@ private fun PortalRenderer.closeWithImage(
         image = copied
         rect = room.rect
         next = PortalEndImage.quad(job.planeA.corners, room.eye, room.rotation, room.projection)
-        // The camera of the room sees its entrance where the portal's exit is.
         picture = PortalEndImage.quad(job.planeA.corners.map(job.transform::point), room.eye, room.rotation, room.projection)
     } else {
         val first = (layers.size * endImageDepth).roundToInt().coerceIn(0, layers.size - 1)
@@ -691,6 +690,9 @@ private fun PortalRenderer.drawPicture(
     val rotation = room.rotation
     val projection = room.projection
 
+    val twist = geometryTwist(job)
+    val twistBounds = twist?.bounds()
+
     applyScissor(room.rect)
     clearLayers(fogColor)
     stencil(GL11.GL_EQUAL, 0, write = false)
@@ -705,14 +707,14 @@ private fun PortalRenderer.drawPicture(
     if (!shared) {
         PortalTerrain.reach = PortalTerrain.reachOf(view.depth + 1)
         ctx.terrain.setPass(layerKey(view, job, index), rotation, recursive)
-        val prepared = ctx.terrain.prepare(ctx.lr, ctx.level, p, room.frustum, null)
-        if (!ctx.terrain.beginFace(ctx.lr, ctx.level, p, room.frustum, prepared, job.planeB, null)) return false
+        val prepared = ctx.terrain.prepare(ctx.lr, ctx.level, p, room.frustum, twistBounds)
+        if (!ctx.terrain.beginFace(ctx.lr, ctx.level, p, room.frustum, prepared, job.planeB, twistBounds)) return false
     }
     try {
         withCameraAt(ctx.camera, p, rotation) {
             val details = detailed(job, tail, view.target)
-            drawLayerOpaque(ctx, job, room, depth, index, target, details)
-            if (repeatedTranslucent) {
+            drawLayerOpaque(ctx, job, room, depth, index, target, details, twist)
+            if (repeatedTranslucent) interpolated(ctx, twist, p) {
                 ctx.acc.`bp$RenderSectionLayer`(RenderType.translucent(), p.x, p.y, p.z, rotation, projection)
                 ctx.acc.`bp$RenderSectionLayer`(RenderType.tripwire(), p.x, p.y, p.z, rotation, projection)
             }
@@ -788,20 +790,32 @@ private fun PortalRenderer.drawLayerParticles(ctx: Ctx, job: Job, layer: RepeatL
     }
 }
 
+private inline fun interpolated(ctx: Ctx, twist: PortalGeometryInterpolation.Twist?, eye: Vec3, draw: () -> Unit) {
+    if (twist == null) return draw()
+    PortalGeometryInterpolation.begin(twist, eye, ctx.level)
+    try {
+        draw()
+    } finally {
+        PortalGeometryInterpolation.end()
+    }
+}
+
 private fun PortalRenderer.drawLayerOpaque(
     ctx: Ctx, job: Job, layer: RepeatLayer, depth: Int, index: Int, target: TextureTarget,
-    details: Boolean = detailed(job, layer.opening, target),
+    details: Boolean = detailed(job, layer.opening, target), twist: PortalGeometryInterpolation.Twist? = null,
 ) {
     val p = layer.eye
     val rotation = layer.rotation
     val projection = layer.projection
 
-    ctx.acc.`bp$RenderSectionLayer`(RenderType.solid(), p.x, p.y, p.z, rotation, projection)
-    ctx.acc.`bp$RenderSectionLayer`(RenderType.cutoutMipped(), p.x, p.y, p.z, rotation, projection)
-    ctx.acc.`bp$RenderSectionLayer`(RenderType.cutout(), p.x, p.y, p.z, rotation, projection)
+    interpolated(ctx, twist, p) {
+        ctx.acc.`bp$RenderSectionLayer`(RenderType.solid(), p.x, p.y, p.z, rotation, projection)
+        ctx.acc.`bp$RenderSectionLayer`(RenderType.cutoutMipped(), p.x, p.y, p.z, rotation, projection)
+        ctx.acc.`bp$RenderSectionLayer`(RenderType.cutout(), p.x, p.y, p.z, rotation, projection)
 
-    for (custom in BlockRenderLayers.layers.values) {
-        ctx.acc.`bp$RenderSectionLayer`(custom, p.x, p.y, p.z, rotation, projection)
+        for (custom in BlockRenderLayers.layers.values) {
+            ctx.acc.`bp$RenderSectionLayer`(custom, p.x, p.y, p.z, rotation, projection)
+        }
     }
 
     val bufs = ctx.mc.renderBuffers().bufferSource()

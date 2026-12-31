@@ -1396,7 +1396,8 @@ object PortalRenderer {
         ctx: Ctx, job: Job, vPos: Vec3, vView: Matrix4f, projection: Matrix4f, target: TextureTarget,
         rect: IntArray, frustum: Frustum,
     ) {
-        if (!recursionFog || (irisMode && job.a?.noFog != true) || job.world != null || job.mirror || geometryTwist(job) != null) return
+        if (!recursionFog || (irisMode && job.a?.noFog != true) || job.world != null || job.mirror ||
+            (geometryTwist(job) != null && job.a?.noFog != true)) return
         val color = (lastTerrainFog ?: frameFog)?.color ?: if (irisMode) Fog.capture().color else return
         val pv = Matrix4f(projection).mul(vView)
 
@@ -1987,7 +1988,7 @@ object PortalRenderer {
         return intArrayOf(x0, y0, max(1, x1 - x0), max(1, y1 - y0))
     }
 
-    private fun twistCullProjection(projection: Matrix4f): Matrix4f =
+    internal fun twistCullProjection(projection: Matrix4f): Matrix4f =
         Matrix4f().scaling(0.25f, 0.25f, 1f).mul(projection)
 
     internal fun applyScissor(rect: IntArray?) {
