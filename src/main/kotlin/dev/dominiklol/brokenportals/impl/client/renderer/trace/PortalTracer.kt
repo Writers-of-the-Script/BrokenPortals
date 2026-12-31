@@ -107,6 +107,8 @@ internal object PortalTracer {
     private const val FAILED_COOLDOWN_MILLIS = 10_000L
     private const val FAR_FOG = 1e7f
 
+    private const val CAP_DISTANCE = 100.0
+
     private val REACHES = doubleArrayOf(40.0, 16.0, 4.0)
     private val MARGINS = intArrayOf(28, 16, MIN_MARGIN)
 
@@ -121,6 +123,7 @@ internal object PortalTracer {
 
     private data class Exit(val portal: Long, val side: Int)
 
+    /** Why the last portal could not be traced, for debugSkips. */
     private var miss = ""
 
     private class Scene(val level: ClientLevel) {
@@ -653,6 +656,7 @@ internal object PortalTracer {
         private val queues: Array<IntStack>
         private val exits = HashSet<Exit>()
         private val waiting = ArrayList<Pair<PairInfo, Int>>()
+        private val uncapped = ArrayDeque<Pair<PortalControllerBlockEntity, Int>>()
         private val capture = QuadCapture().also {
             it.flat = !level.effects().constantAmbientLight() && level.getShade(Direction.DOWN, true) == 1f
         }
@@ -680,11 +684,13 @@ internal object PortalTracer {
                 if (open >= 0) waiting += p to 1
                 if (open <= 0) waiting += p to -1
             }
-            for ([exit, portal] in roots) if (!portal.isRemoved) leave(exit, portal.portalPlane)
+            for ([exit, portal] in roots) if (!portal.isRemoved) leave(exit, portal)
         }
 
-        private fun leave(exit: Exit, plane: PortalPlane) {
+        private fun leave(exit: Exit, portal: PortalControllerBlockEntity) {
             if (!exits.add(exit)) return
+            val plane = portal.portalPlane
+            uncapped += portal to exit.side
             samples(plane, exit.side) { region, index ->
                 val r = regions[region]
                 if (r.state[index] == TraceRegion.UNSEEN) {
@@ -730,7 +736,7 @@ internal object PortalTracer {
                 if (p.world != null || !fits(p.planeB)) continue
 
                 val out = p.transform.vector(p.planeA.normal.scale(-side.toDouble())).dot(p.planeB.normal)
-                leave(Exit(p.b.blockPos.asLong(), if (out >= 0.0) 1 else -1), p.planeB)
+                leave(Exit(p.b.blockPos.asLong(), if (out >= 0.0) 1 else -1), p.b)
                 any = true
             }
 
@@ -741,6 +747,10 @@ internal object PortalTracer {
             packing?.let { return it.isDone }
 
             while (!tooBig) {
+                while (uncapped.isNotEmpty()) {
+                    val [portal, side] = uncapped.removeFirst()
+                    copyCaps(portal, side)
+                }
                 val region = queues.indexOfFirst { it.size > 0 }
                 if (region < 0) {
                     if (followPortals()) continue
@@ -786,6 +796,31 @@ internal object PortalTracer {
                 r.state[next] = TraceRegion.QUEUED
                 queues[region].push(next)
             }
+        }
+
+        private fun copyCaps(portal: PortalControllerBlockEntity, side: Int) {
+            val plane = portal.portalPlane
+            val region = regionAt(regions, plane.center)
+            if (region < 0) return
+            val r = regions[region]
+            val from = plane.center.subtract(plane.normal.scale(side * CAP_DISTANCE))
+
+            val caps = PoseStack()
+            caps.translate(from.x - r.x, from.y - r.y, from.z - r.z)
+
+            PortalRenderer.emitClipCaps(portal, plane, from, object : PortalRenderer.CapOutput {
+                override fun buffer(pos: BlockPos, state: BlockState): VertexConsumer {
+                    capture.end()
+                    val x = pos.x - r.x
+                    val y = pos.y - r.y
+                    val z = pos.z - r.z
+                    capture.begin(mesh.takeIf { r.contains(x, y, z) }, region, x, y, z, kindOf(state), 0f, 0f, 0f)
+                    return capture
+                }
+
+                override fun finish() = capture.end()
+            }, caps)
+            capture.end()
         }
 
         private fun copyBlock(region: Int, lx: Int, ly: Int, lz: Int, state: BlockState) {
@@ -885,7 +920,7 @@ internal object PortalTracer {
         private var oy = 0f
         private var oz = 0f
 
-        fun begin(mesh: TraceMesh, region: Int, cx: Int, cy: Int, cz: Int, kind: Int, ox: Float, oy: Float, oz: Float) {
+        fun begin(mesh: TraceMesh?, region: Int, cx: Int, cy: Int, cz: Int, kind: Int, ox: Float, oy: Float, oz: Float) {
             this.mesh = mesh
             this.region = region
             this.cx = cx

@@ -188,6 +188,12 @@ internal object PortalOcclusionQueries {
         return hidden
     }
 
+    fun lastHidden(level: ClientLevel, view: PortalRenderer.View, entrance: PortalControllerBlockEntity): Boolean {
+        if (!enabled || !view.occlusionEnabled) return false
+        val record = history[Key(level, view.occlusionPath, entrance, view.occlusionIris)] ?: return false
+        return record.hiddenCount > 0 && frame - record.lastResult <= MAX_AGE
+    }
+
     fun submit(view: PortalRenderer.View, source: RenderTarget) {
         if (!enabled || !view.occlusionEnabled || view.occlusionRequests.isEmpty() || remaining <= 0 ||
             source.depthTextureId <= 0 || source.width != view.target.width || source.height != view.target.height) return

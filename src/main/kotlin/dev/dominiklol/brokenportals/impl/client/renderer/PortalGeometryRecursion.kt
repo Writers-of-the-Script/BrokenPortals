@@ -283,12 +283,14 @@ internal fun PortalRenderer.fillOpening(ctx: Ctx, view: View, job: Job, anySize:
 
 private fun PortalRenderer.showsIn(corners: List<Vec3>, layer: RepeatLayer, width: Int, height: Int): Boolean {
     val poly = projectQuad(corners, layer.eye, layer.rotation, layer.projection, true) ?: return false
-    val left = (poly.minOf { it.x } * 0.5f + 0.5f) * width
-    val right = (poly.maxOf { it.x } * 0.5f + 0.5f) * width
-    val bottom = (poly.minOf { it.y } * 0.5f + 0.5f) * height
-    val top = (poly.maxOf { it.y } * 0.5f + 0.5f) * height
     val [x, y, w, h] = layer.rect
-    return right > x && left < x + w && top > y && bottom < y + h
+    val left = max((poly.minOf { it.x } * 0.5f + 0.5f) * width, x.toFloat())
+    val right = min((poly.maxOf { it.x } * 0.5f + 0.5f) * width, (x + w).toFloat())
+    val bottom = max((poly.minOf { it.y } * 0.5f + 0.5f) * height, y.toFloat())
+    val top = min((poly.maxOf { it.y } * 0.5f + 0.5f) * height, (y + h).toFloat())
+    if (right <= left || top <= bottom) return false
+    return max(right - left, top - bottom) >= minPortalPixels &&
+        (right - left) * (top - bottom) >= minPortalPixels * minPortalPixels / 2
 }
 
 private var stencilPassActive = false
@@ -318,7 +320,11 @@ internal fun PortalRenderer.drawRepeatedTerrain(ctx: Ctx, view: View, job: Job):
                     plane.corners.any { corner ->
                         job.planeB.signedDistance(corner) * sign(job.planeB.signedDistance(eye)) <= 0.001
                     } && showsIn(plane.corners, layer, view.target.width, view.target.height)
-            }) return false
+            } && !PortalOcclusionQueries.lastHidden(ctx.level, view, other.a) &&
+            !RepeatVisibility.hidden(ctx.level, job, layers.first().eye, other)) {
+            logNotRepeated(job, view, other.a)
+            return false
+        }
     }
 
     val union = object : Frustum(view.view, ctx.baseProjection) {

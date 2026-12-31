@@ -106,6 +106,10 @@ class BPMixinPlugin : IMixinConfigPlugin {
             return PlatformUtil.isModLoadedEarly("lithium")
         }
 
+        if (mixinClassName.contains("compat.veil")) {
+            return PlatformUtil.isModLoadedEarly("veil")
+        }
+
         if (mixinClassName.contains("compat.immptl")) {
             return hasIMMPTL
         }
