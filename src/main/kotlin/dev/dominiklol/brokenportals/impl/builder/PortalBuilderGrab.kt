@@ -53,10 +53,14 @@ internal object PortalBuilderGrab {
         val level = player.level()
         val eye = player.eyePosition
         val look = player.lookAngle
+
         val hit = level.clip(ClipContext(eye, eye.add(look.scale(REACH)),
             ClipContext.Block.OUTLINE, ClipContext.Fluid.NONE, player))
+
         val hitPoint = if (hit.type != HitResult.Type.BLOCK) null
+
         else PortalBuilderSpace.at(level, hit.blockPos)?.worldPoint(hit.location)
+
         val blockDistance = hitPoint?.let { eye.distanceTo(it) } ?: REACH
         var bestDistance = minOf(REACH, blockDistance + SURFACE_EPS)
         var best: Pick? = null

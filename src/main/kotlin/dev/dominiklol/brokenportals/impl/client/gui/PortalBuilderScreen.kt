@@ -15,11 +15,11 @@ internal class PortalBuilderScreen(
     private val current: PortalBuilderMode,
     private val hasSelection: Boolean,
     private val pendingPair: PortalBuilderState.Selection?,
-) : PortalTabbedScreen(Component.literal("Portal Builder")) {
+) : PortalTabbedScreen(Component.literal("Advanced portal tools")) {
     override val tabs = listOf("Build", "Shape", "Transform", "Manage", "N:1")
     private var initialized = false
 
-    override fun header() = "Portal Builder"
+    override fun header() = "Advanced portal tools"
 
     override fun init() {
         if (!initialized) {
@@ -52,7 +52,10 @@ internal class PortalBuilderScreen(
     }
 
     override fun buildFooter(y: Int) {
-        addRenderableWidget(Button.builder(Component.literal("Back to build")) { onClose() }
+        addRenderableWidget(Button.builder(Component.literal("Simple mode")) {
+            PacketSender.sendToServer(BPPackets.PORTAL_BUILDER_MODE_PACKET.of(PortalBuilderModeRequest(PortalBuilderMode.BUILD.id)))
+            onClose()
+        }
             .bounds(left + PANEL_W - 80, y, 80, 20).build())
         if (hasSelection || pendingPair != null) {
             addRenderableWidget(Button.builder(Component.literal("Clear selection")) {

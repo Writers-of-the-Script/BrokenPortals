@@ -70,6 +70,7 @@ object PortalBuilderClient {
 
     init {
         PlatformUtil.onClientTickEnd {
+            PortalBuildClient.tick()
             if (!MC.options.keyUse.isDown || MC.player == null || MC.screen != null) grabClickHeld = false
             if (grabEdit != null && currentGrab() == null) grabEdit = null
         }
@@ -79,6 +80,7 @@ object PortalBuilderClient {
     }
 
     fun open(stack: ItemStack) {
+        if (PortalBuilderState.mode(stack) == PortalBuilderMode.BUILD) return PortalBuildClient.openMenu()
         MC.setScreen(
             PortalBuilderScreen(
                 PortalBuilderState.mode(stack),
@@ -92,9 +94,17 @@ object PortalBuilderClient {
     fun tryGrabPlane(): Boolean {
         val player = MC.player ?: return false
         val stack = player.mainHandItem
-        if (!player.isCreative || !stack.`is`(BPItems.LINKER) ||
-            PortalBuilderState.mode(stack) != PortalBuilderMode.GRAB_PLANE
-        ) return false
+        if (!player.isCreative || !stack.`is`(BPItems.LINKER)) return false
+
+        if (PortalBuilderState.mode(stack) == PortalBuilderMode.BUILD) {
+            if (!grabClickHeld) {
+                grabClickHeld = MC.options.keyUse.isDown
+                if (player.isShiftKeyDown) PortalBuildClient.openMenu() else PortalBuildClient.click()
+            }
+            return true
+        }
+
+        if (PortalBuilderState.mode(stack) != PortalBuilderMode.GRAB_PLANE) return false
         if (grabClickHeld) return true
         grabClickHeld = MC.options.keyUse.isDown
         if (player.isShiftKeyDown) {
@@ -136,6 +146,7 @@ object PortalBuilderClient {
     @JvmStatic
     fun scrollGrabbedPlane(vertical: Double): Boolean {
         if (MC.screen != null || !vertical.isFinite() || vertical == 0.0) return false
+        if (PortalBuildClient.active()) return PortalBuildClient.scroll(vertical)
 
         val edit = currentGrab() ?: return false
 
@@ -157,6 +168,7 @@ object PortalBuilderClient {
 
     @JvmStatic
     fun clearSelection() {
+        if (PortalBuildClient.active()) return PortalBuildClient.cancel()
         grabEdit = null
         PacketSender.sendToServer(
             BPPackets.PORTAL_BUILDER_MODE_PACKET.of(
@@ -172,6 +184,7 @@ object PortalBuilderClient {
         if (MC.options.hideGui || MC.screen != null || !player.isCreative || !stack.`is`(BPItems.LINKER)) return
 
         val mode = PortalBuilderState.mode(stack)
+        if (mode == PortalBuilderMode.BUILD) return PortalBuildClient.renderGuide(graphics)
         val dim = player.level().dimension().location().toString()
         val selected = PortalBuilderState.selected(stack)
         val pair = PortalBuilderState.pair(stack)
@@ -244,6 +257,7 @@ object PortalBuilderClient {
         if (!player.isCreative || !stack.`is`(BPItems.LINKER) || MC.screen != null) return
 
         val mode = PortalBuilderState.mode(stack)
+        if (mode == PortalBuilderMode.BUILD) return PortalBuildClient.render(poseStack, buffers)
         val dim = level.dimension().location().toString()
         val selected = PortalBuilderState.selected(stack)?.takeIf { it.dim == dim }
         val pair = PortalBuilderState.pair(stack)
@@ -347,7 +361,7 @@ object PortalBuilderClient {
                     drawBox(space, AABB(candidate.pos).inflate(0.025), 1f, if (emptyAnchor) 0.55f else 0.2f, 0.15f)
                 } else {
                     if (mode == PortalBuilderMode.OPENING || selected != null) {
-                        previewStatus = PreviewStatus("Aim at a clear rectangular opening (up to 32 × 32)", true)
+                        previewStatus = PreviewStatus("Needs a clear rectangle without blocks in it, at most 32 × 32", true)
                     }
                     drawBox(space, AABB(pos).inflate(0.01), 1f, 0.75f, 0.2f)
                 }
@@ -355,6 +369,7 @@ object PortalBuilderClient {
                 val valid = level.isLoaded(pos) && level.getBlockState(pos).isAir &&
                     PortalBuilderSpace.attached(level, pos, selected.pos.takeIf { mode == PortalBuilderMode.MOVE_CONTROLLER }) &&
                     (mode == PortalBuilderMode.COPY || PortalBuilderSpace.same(level, pos, selected.pos))
+
                 drawBox(space, AABB(pos).inflate(0.025), if (valid) 0.2f else 1f, if (valid) 1f else 0.2f, 0.2f)
             }
         } else if (creating && selected != null) {

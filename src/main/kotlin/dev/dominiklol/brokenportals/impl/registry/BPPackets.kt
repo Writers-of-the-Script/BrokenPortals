@@ -2,6 +2,7 @@ package dev.dominiklol.brokenportals.impl.registry
 
 import dev.dominiklol.brokenportals.impl.ForceRuntimeInit
 import dev.dominiklol.brokenportals.impl.network.*
+import dev.dominiklol.brokenportals.impl.network.builder.PortalBuildPacket
 import dev.dominiklol.brokenportals.impl.network.builder.PortalBuilderModePacket
 import dev.dominiklol.brokenportals.impl.network.builder.ActionBuilderModePacket
 import dev.dominiklol.brokenportals.impl.network.action.ActionApplyPacket
@@ -90,6 +91,9 @@ object BPPackets : PacketInitializer() {
 
     @JvmField
     val PORTAL_BUILDER_MODE_PACKET = register(PortalBuilderModePacket())
+
+    @JvmField
+    val PORTAL_BUILD_PACKET = register(PortalBuildPacket())
 
     @JvmField
     val ACTION_BUILDER_MODE_PACKET = register(ActionBuilderModePacket())

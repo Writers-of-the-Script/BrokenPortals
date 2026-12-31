@@ -61,7 +61,11 @@ internal object PortalBuilderServer {
         if (!player.isCreative) return
 
         val mode = PortalBuilderState.mode(stack)
+
+        if (mode == PortalBuilderMode.BUILD) return
+
         if (mode == PortalBuilderMode.GRAB_PLANE) return grabPlane(player, stack)
+
         val level = player.serverLevel()
         val selected = PortalBuilderState.selected(stack)?.takeIf { it.dim == level.dimension().location().toString() }
         val creating = mode == PortalBuilderMode.CREATE || mode == PortalBuilderMode.CREATE_PAIR
@@ -94,6 +98,25 @@ internal object PortalBuilderServer {
     }
 
     fun use(player: ServerPlayer, stack: ItemStack, clicked: BlockPos, face: Direction) {
+        val mode = PortalBuilderState.mode(stack)
+        if (mode == PortalBuilderMode.BUILD) return
+        val level = player.serverLevel()
+
+        val portals = listOfNotNull(
+            PortalApi.find(player.server, level.dimension(), clicked),
+            PortalBuilderState.selected(stack)?.let { loaded(player, it) },
+            PortalBuilderState.pair(stack)?.let { loaded(player, it) },
+        )
+
+        PortalBuildHistory.record(player, stack, mode.label.lowercase(), portals) { useNow(player, stack, clicked, face) }
+    }
+
+    private fun loaded(player: ServerPlayer, selection: PortalBuilderState.Selection): PortalControllerBlockEntity? {
+        val id = ResourceLocation.tryParse(selection.dim) ?: return null
+        return PortalApi.find(player.server, ResourceKey.create(Registries.DIMENSION, id), selection.pos)
+    }
+
+    private fun useNow(player: ServerPlayer, stack: ItemStack, clicked: BlockPos, face: Direction) {
         val level = player.serverLevel()
 
         if (!player.isCreative) return
@@ -111,9 +134,12 @@ internal object PortalBuilderServer {
             !PortalBuilderSpace.same(level, clicked, selected.pos)
         ) {
             val own = PortalBuilderSpace.at(level, selected.pos) ?: return lostContraption(player, stack)
+
             (val first, val second) = PortalBuilderSelection.airTarget(player, own, selected)
                 ?: return message(player, "Look at the selected plane")
+
             if (!PortalBuilderSpace.same(level, first, selected.pos)) return message(player, "Look at the selected plane")
+
             return use(player, stack, first, second)
         }
 
@@ -137,7 +163,7 @@ internal object PortalBuilderServer {
                 PortalBuilderSelection.rectangle(level, selected.pos, cell, selected.orientation)
             }
             if (opening == null) {
-                message(player, "Select a clear rectangular opening (maximum 32 × 32)")
+                message(player, "Needs a clear rectangle without blocks in it, at most 32 × 32")
                 return
             }
             if (!player.mayInteract(level, opening.pos)) return message(player, "You cannot place the controller here")
@@ -208,7 +234,7 @@ internal object PortalBuilderServer {
                     message(player, "Move the controller within its original dimension")
                     return
                 }
-                PortalApi.relocate(source, cell)
+                PortalApi.relocate(source, cell).also { if (it is PortalResult.Ok) PortalBuildHistory.created(it.value) }
             } else PortalApi.copy(source, level, cell, orientation)
             report(player, result)
             if (result.isOk && mode == PortalBuilderMode.MOVE_CONTROLLER) PortalBuilderState.select(stack, null)
@@ -220,7 +246,7 @@ internal object PortalBuilderServer {
             return
         }
         when (mode) {
-            PortalBuilderMode.GRAB_PLANE -> return
+            PortalBuilderMode.BUILD, PortalBuilderMode.GRAB_PLANE -> return
             PortalBuilderMode.SET_MASTER -> {
                 if (portal.linkMode == PortalLinkMode.MASTER) return message(player, "This controller is already a master")
                 if (portal.linkedPos != null) return message(player, "Unlink this controller before making it a master")
@@ -370,7 +396,8 @@ internal object PortalBuilderServer {
         if (!placement.withinLimits(level)) return message(player, "Choose a loaded position within the portal shift limit")
         if (!player.mayInteract(level, BlockPos.containing(placement.plane.center))) return message(player, "You cannot build here")
 
-        val result = PortalApi.setShift(portal, placement.shift)
+        var result: PortalResult<Unit> = PortalResult.Ok(Unit)
+        PortalBuildHistory.record(player, stack, "move portal", listOf(portal)) { result = PortalApi.setShift(portal, placement.shift) }
         if (result.isOk) {
             PortalCrossings.invalidate()
             PortalCollision.invalidateGeometry(level)
@@ -387,6 +414,7 @@ internal object PortalBuilderServer {
 
         if (!level.isInWorldBounds(selection.pos) || !player.mayInteract(level, selection.pos)) return null
 
+        // Blocks of contraptions can't be loaded on demand.
         return PortalApi.find(server, level.dimension(), selection.pos,
             load = !SableCompanion.INSTANCE.isInPlotGrid(level, selection.pos))
     }
@@ -399,7 +427,7 @@ internal object PortalBuilderServer {
     private fun report(player: ServerPlayer, result: PortalResult<*>) {
         message(player, when (result) {
             is PortalResult.Ok -> "Portal updated"
-            is PortalResult.Err -> "Portal: ${result.failure}"
+            is PortalResult.Err -> PortalBuildServer.explain(result.failure)
         })
     }
 

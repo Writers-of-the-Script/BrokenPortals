@@ -1,6 +1,7 @@
 package dev.dominiklol.brokenportals.impl.builder
 
 enum class PortalBuilderMode(val id: Int, val label: String, val hint: String) {
+    BUILD(31, "Build", "Click an opening, two corners or a portal"),
     CREATE(0, "Create", "Select two corners on the same plane"),
     CREATE_PAIR(1, "Create pair", "Select two corners for each end"),
     OPENING(2, "Detect opening", "Click inside a rectangular opening"),

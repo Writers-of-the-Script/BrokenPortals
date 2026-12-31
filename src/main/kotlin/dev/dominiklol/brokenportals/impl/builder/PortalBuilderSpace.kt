@@ -37,9 +37,12 @@ internal class PortalBuilderSpace private constructor(private val pivot: Vec3, p
     companion object {
         fun at(level: Level, pos: BlockPos): PortalBuilderSpace? {
             val pivot = Vec3.atLowerCornerOf(pos)
+
             val ship = ship(level, pos)
                 ?: return if (SableCompanion.INSTANCE.isInPlotGrid(level, pos)) null else PortalBuilderSpace(pivot, null)
+
             val pose = if (level.isClientSide && ship is ClientSubLevelAccess) ship.renderPose() else ship.logicalPose()
+
             return PortalBuilderSpace(pivot, Pose3d(pose))
         }
 
