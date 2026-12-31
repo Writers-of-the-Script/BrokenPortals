@@ -1,19 +1,19 @@
 name: Publish to Releases Maven
 
-on:
-    workflow_dispatch:
-        inputs:
-            prerelease:
-                description: 'Mark as pre-release'
-                type: boolean
-                default: false
+on: [ workflow_dispatch ]
 
 permissions:
     contents: write
 
+concurrency:
+    group: release
+    cancel-in-progress: false
+
 jobs:
     build:
         runs-on: ubuntu-latest
+        env:
+            GH_TOKEN: ${{ github.token }}
         steps:
             -   name: Checkout repository
                 uses: actions/checkout@v7
@@ -21,24 +21,38 @@ jobs:
                     fetch-depth: 0
                     fetch-tags: true
 
-            -   name: Read mod version
+            -   name: Read release info
                 id: version
                 env:
-                    GH_TOKEN: ${{ github.token }}
+                    MODRINTH_TOKEN: ${{ secrets.MODRINTH_TOKEN }}
                 run: |
-                    version=$(sed -n 's/^[[:space:]]*mod_version[[:space:]]*=[[:space:]]*//p' gradle.properties | tr -d '[:space:]')
+                    fail() { echo "::error::$1"; exit 1; }
+                    prop() {
+                        sed -n "s/^[[:space:]]*$1[[:space:]]*=[[:space:]]*//p" gradle.properties | tr -d '[:space:]'
+                    }
 
-                    if [ -z "$version" ]; then
-                        echo "::error::mod_version not found in gradle.properties"
-                        exit 1
-                    fi
+                    version=$(prop mod_version)
+                    type=$(prop release_type)
 
-                    if gh release view "v$version" >/dev/null 2>&1; then
-                        echo "::error::Release v$version already exists, bump mod_version first"
-                        exit 1
-                    fi
+                    [ -n "$version" ] || fail "mod_version not found in gradle.properties"
+                    [ -n "$MODRINTH_TOKEN" ] || fail "MODRINTH_TOKEN secret is missing"
 
-                    echo "tag=v$version" >> "$GITHUB_OUTPUT"
+                    case "$type" in
+                        release) prerelease=false ;;
+                        beta|alpha) prerelease=true ;;
+                        *) fail "release_type must be release, beta or alpha (got '$type')" ;;
+                    esac
+
+                    # "false" = already public, "true" = draft left by a failed run, empty = no release
+                    draft=$(gh release view "v$version" --json isDraft --jq .isDraft 2>/dev/null || true)
+                    [ "$draft" != "false" ] || fail "Release v$version already exists, bump mod_version first"
+
+                    {
+                        echo "tag=v$version"
+                        echo "type=$type"
+                        echo "prerelease=$prerelease"
+                        echo "has_draft=${draft:-false}"
+                    } >> "$GITHUB_OUTPUT"
 
             -   name: Setup JDK 25
                 uses: actions/setup-java@v5
@@ -57,23 +71,15 @@ jobs:
             -   name: Build
                 run: ./gradlew build --configuration-cache
 
-            -   name: Publish to Maven
-                run: ./gradlew publish
-                continue-on-error: true
+            -   name: Create draft GitHub release
                 env:
-                    MAVEN_USER: ${{ secrets.MAVEN_USER }}
-                    MAVEN_TOKEN: ${{ secrets.MAVEN_TOKEN }}
-                    PUBLISH_TO_PUBLIC_REPO: 1
-
-            -   name: Create GitHub release
-                env:
-                    GH_TOKEN: ${{ github.token }}
                     TAG: ${{ steps.version.outputs.tag }}
-                    PRERELEASE: ${{ inputs.prerelease }}
+                    PRERELEASE: ${{ steps.version.outputs.prerelease }}
+                    HAS_DRAFT: ${{ steps.version.outputs.has_draft }}
                 run: |
                     mapfile -t jars < <(find . -path '*/build/libs/*.jar' \
                         ! -path './common/*' ! -path './buildSrc/*' \
-                        ! -name '*-sources.jar' ! -name '*-javadoc.jar')
+                        ! -name '*-sources.jar' ! -name '*-javadoc.jar' ! -name '*-dev*.jar')
 
                     if [ ${#jars[@]} -eq 0 ]; then
                         echo "::error::No jars found"
@@ -81,8 +87,86 @@ jobs:
                     fi
                     printf 'Attaching: %s\n' "${jars[@]}"
 
+                    if [ "$HAS_DRAFT" = "true" ]; then
+                        gh release delete "$TAG" --yes
+                    fi
+
                     gh release create "$TAG" "${jars[@]}" \
+                        --draft \
                         --title "[1.21.1] Broken Portals - $TAG" \
                         --generate-notes \
                         --target "$GITHUB_SHA" \
                         --prerelease="$PRERELEASE"
+
+            -   name: Publish to Modrinth
+                env:
+                    MODRINTH_TOKEN: ${{ secrets.MODRINTH_TOKEN }}
+                    TAG: ${{ steps.version.outputs.tag }}
+                    VERSION_TYPE: ${{ steps.version.outputs.type }}
+                    PROJECT_ID: '9sK22nid'
+                    GAME_VERSIONS: '["1.21.1"]'
+                    DEPENDENCIES: '[]'
+                run: |
+                    api="https://api.modrinth.com/v2"
+                    version="${TAG#v}"
+                    agent="User-Agent: $GITHUB_REPOSITORY/$version"
+
+                    changelog=$(gh api "repos/$GITHUB_REPOSITORY/releases/generate-notes" \
+                        -f tag_name="$TAG" \
+                        -f target_commitish="$GITHUB_SHA" \
+                        --jq .body)
+
+                    existing=$(curl -fsS "$api/project/$PROJECT_ID/version" \
+                        -H "Authorization: $MODRINTH_TOKEN" \
+                        -H "$agent")
+
+                    publish() {
+                        local loader="$1" dir="$2" number="$version+$1" jars data
+
+                        if jq -e --arg n "$number" 'any(.[]; .version_number == $n)' <<< "$existing" >/dev/null; then
+                            echo "$number is already on Modrinth, skipping"
+                            return 0
+                        fi
+
+                        mapfile -t jars < <(find "$dir" -maxdepth 1 -name '*.jar' \
+                            ! -name '*-sources.jar' ! -name '*-javadoc.jar' ! -name '*-dev*.jar')
+
+                        if [ ${#jars[@]} -ne 1 ]; then
+                            echo "::error::Expected 1 jar in $dir, found ${#jars[@]}: ${jars[*]}"
+                            exit 1
+                        fi
+
+                        data=$(jq -n \
+                            --arg project "$PROJECT_ID" \
+                            --arg name "$version ($loader)" \
+                            --arg number "$number" \
+                            --arg changelog "$changelog" \
+                            --arg type "$VERSION_TYPE" \
+                            --arg loader "$loader" \
+                            --argjson games "$GAME_VERSIONS" \
+                            --argjson deps "$DEPENDENCIES" \
+                            '{project_id: $project, name: $name, version_number: $number,
+                              changelog: $changelog, version_type: $type, loaders: [$loader],
+                              game_versions: $games, dependencies: $deps, featured: false,
+                              file_parts: ["file"], primary_file: "file"}')
+
+                        curl --fail-with-body -sS "$api/version" \
+                            -H "Authorization: $MODRINTH_TOKEN" \
+                            -H "$agent" \
+                            --form-string "data=$data" \
+                            -F "file=@${jars[0]}"
+                    }
+
+                    publish neoforge build/libs
+
+            -   name: Publish to Maven
+                run: ./gradlew publish
+                env:
+                    MAVEN_USER: ${{ secrets.MAVEN_USER }}
+                    MAVEN_TOKEN: ${{ secrets.MAVEN_TOKEN }}
+                    PUBLISH_TO_PUBLIC_REPO: 1
+
+            -   name: Publish GitHub release
+                env:
+                    TAG: ${{ steps.version.outputs.tag }}
+                run: gh release edit "$TAG" --draft=false
