@@ -1013,7 +1013,8 @@ object PortalApi {
     }
 
     @JvmStatic
-    fun setRenderingOptions(portal: PortalControllerBlockEntity, hideSelf: Boolean, interpolation: Boolean) {
+    @JvmOverloads
+    fun setRenderingOptions(portal: PortalControllerBlockEntity, hideSelf: Boolean, interpolation: Boolean = false) {
         portal.level?.let(::requireServerThread)
         portal.noSelfRender = hideSelf
         portal.interpolateGeometry = interpolation
