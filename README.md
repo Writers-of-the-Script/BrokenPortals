@@ -6,6 +6,8 @@
 
 Seamless, cross-dimension, relative position-based portals.
 
+[Modrinth (Under Review)](https://modrinth.com/mod/brokenportals)
+
 ## License
 
 This library is licensed under the Open Software License v3.0. You are free to fork, modify, or embed the library in your mods, provided your changes remain free and open-source, and you credit us in your changes.
