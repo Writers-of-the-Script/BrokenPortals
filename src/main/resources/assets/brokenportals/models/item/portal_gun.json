@@ -20,6 +20,30 @@
         -7
       ]
     },
+    "firstperson_righthand": {
+      "rotation": [
+        2,
+        2,
+        0
+      ],
+      "translation": [
+        0,
+        -3,
+        0
+      ]
+    },
+    "firstperson_lefthand": {
+      "rotation": [
+        2,
+        2,
+        0
+      ],
+      "translation": [
+        0,
+        -3,
+        0
+      ]
+    },
     "ground": {
       "translation": [
         0,
@@ -29,13 +53,13 @@
     },
     "gui": {
       "rotation": [
-        180,
-        -28,
-        153
+        0,
+        -125,
+        0
       ],
       "translation": [
-        1.75,
-        -4.25,
+        0,
+        -5.5,
         0
       ],
       "scale": [

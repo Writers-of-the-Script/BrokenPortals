@@ -39,16 +39,25 @@ class PortalGunItem(properties: Properties) : Item(properties), GeoItem {
     override fun canAttackBlock(state: BlockState, level: Level, pos: BlockPos, player: Player): Boolean = false
 
     override fun registerControllers(reg: AnimatableManager.ControllerRegistrar) {
-        /*
+        val action = AnimationController(this, "action_controller", 0) { PlayState.STOP }
+            .triggerableAnim("Equip", RawAnimation.begin().thenPlay("Equip"))
+            .triggerableAnim("Shoot", RawAnimation.begin().thenPlay("Shoot"))
+            .triggerableAnim("Reset", RawAnimation.begin().thenPlay("Reset"))
+            .triggerableAnim("Unequip", RawAnimation.begin().thenPlay("Unequip"))
+
         reg.add(AnimationController(this, "main_controller", 0) { event ->
-            event.controller.setAnimation(
-                RawAnimation.begin().thenLoop("idle")
-            )
+            if (!action.isPlayingTriggeredAnimation) {
+                event.controller.setAnimation(
+                    RawAnimation.begin().thenLoop("Idle")
+                )
 
-            PlayState.CONTINUE
-        }.triggerableAnim("fire", RawAnimation.begin().thenPlay("fire")))
+                PlayState.CONTINUE
+            } else {
+                PlayState.STOP
+            }
+        })
 
-         */
+        reg.add(action)
     }
 
     override fun createGeoRenderer(consumer: Consumer<GeoRenderProvider>) {
