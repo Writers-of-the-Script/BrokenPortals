@@ -124,7 +124,7 @@ object PortalEntityCrossing {
         val serverFeet = Vec3(data.x, data.y, data.z)
         val eyeOffset = PortalBody.eyeOffset(entity)
         val mappedFeet = forward.point(entity.eyePosition).subtract(eyeOffset)
-        if (mappedFeet.distanceTo(serverFeet) > MAX_DESYNC) return snap(entity, data)
+        if (!(mappedFeet.distanceTo(serverFeet) <= MAX_DESYNC)) return snap(entity, data)
 
         val group = entity.selfAndPassengers.toList()
         val local = Minecraft.getInstance().player?.takeIf { it in group }

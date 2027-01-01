@@ -34,7 +34,7 @@ object PortalRoll {
 
         if (x.w < 0f) x.set(-x.x, -x.y, -x.z, -x.w)
         val angle = (2.0 * atan2(hypot(hypot(x.x.toDouble(), x.y.toDouble()), x.z.toDouble()), x.w.toDouble())).toFloat()
-        if (angle < MIN_ANGLE) return reset()
+        if (!(angle >= MIN_ANGLE)) return reset()
         start.set(x)
         startAngle = angle
         t0 = now
@@ -91,7 +91,7 @@ object PortalRoll {
         if (!active) return null
         val seconds = (now - t0) / 1e9
         val remaining = exp(-recoverRate * seconds)
-        if (startAngle * remaining < MIN_ANGLE) {
+        if (!(startAngle * remaining >= MIN_ANGLE)) {
             reset()
             return null
         }

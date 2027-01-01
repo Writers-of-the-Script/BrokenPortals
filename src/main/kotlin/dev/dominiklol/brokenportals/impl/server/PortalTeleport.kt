@@ -17,6 +17,7 @@ import dev.dominiklol.brokenportals.impl.client.crossdim.SeamlessDimSwitch
 import dev.dominiklol.brokenportals.impl.client.handling.PortalRouteClient
 import dev.dominiklol.brokenportals.impl.client.renderer.PortalExitSmoothing
 import dev.dominiklol.brokenportals.impl.client.renderer.PortalRoll
+import dev.dominiklol.brokenportals.impl.client.handling.PortalMoveGuard
 import dev.dominiklol.brokenportals.impl.compat.highspeed.HighSpeedCompat
 import dev.dominiklol.brokenportals.impl.compat.sable.SableMomentum
 import dev.dominiklol.brokenportals.impl.crossdim.SeamlessDimServer
@@ -476,6 +477,9 @@ object PortalTeleport {
 
     @JvmStatic
     fun teleportClient(player: LocalPlayer, t: PortalTransform, roll: Boolean = true, partial: Float = 1f) {
+        PortalMoveGuard.onPortal(player)
+        val exitEye = t.point(player.eyePosition)
+        if (!PortalMoveGuard.canTeleport(player, exitEye, t)) return
         if (roll) PortalRoll.onTeleport(t, player.getViewYRot(partial), player.getViewXRot(partial))
 
         val offset = PortalBody.eyeOffset(player)
@@ -493,7 +497,7 @@ object PortalTeleport {
         val dYaw = Mth.wrapDegrees(newYaw - player.yRot)
         val dPitch = newPitch - player.xRot
 
-        val mappedMotion = t.velocity(player.eyePosition, player.deltaMovement)
+        val mappedMotion = PortalMoveGuard.safeMotion(player, t.velocity(player.eyePosition, player.deltaMovement))
         player.setPos(now.x, now.y, now.z)
         player.xo = old.x; player.yo = old.y; player.zo = old.z
         player.xOld = older.x; player.yOld = older.y; player.zOld = older.z

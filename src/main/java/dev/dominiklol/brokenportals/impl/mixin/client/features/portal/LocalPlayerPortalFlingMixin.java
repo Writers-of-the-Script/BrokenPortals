@@ -8,6 +8,7 @@ import net.minecraft.core.BlockPos;
 import net.minecraft.network.protocol.game.ServerboundMovePlayerPacket;
 import dev.dominiklol.brokenportals.impl.phys.PortalFling;
 import dev.dominiklol.brokenportals.impl.registry.BPPackets;
+import dev.dominiklol.brokenportals.impl.client.handling.PortalMoveGuard;
 import dev.dominiklol.brokenportals.impl.server.PortalTeleport;
 import net.minecraft.world.level.Level;
 import net.minecraft.world.phys.Vec3;
@@ -42,6 +43,11 @@ public abstract class LocalPlayerPortalFlingMixin implements PortalTeleport.Clie
         bp$moveLevel = player.level();
     }
 
+    @Inject(method = "sendPosition", at = @At("HEAD"))
+    private void bp$keepPositionValid(CallbackInfo ci) {
+        PortalMoveGuard.beforeSending((LocalPlayer) (Object) this);
+    }
+
     @Inject(method = "sendPosition", at = @At("TAIL"))
     private void bp$crossAfterSendingPosition(CallbackInfo ci) {
         LocalPlayer player = (LocalPlayer) (Object) this;
@@ -58,6 +64,7 @@ public abstract class LocalPlayerPortalFlingMixin implements PortalTeleport.Clie
     @Override
     public void bp$sendPortalStopPosition() {
         LocalPlayer player = (LocalPlayer) (Object) this;
+        PortalMoveGuard.beforeSending(player);
         player.connection.send(new ServerboundMovePlayerPacket.Pos(player.getX(), player.getY(), player.getZ(), player.onGround()));
         bp$trackPosition(player);
     }
