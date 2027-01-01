@@ -15,7 +15,7 @@ env:
 jobs:
     unix:
         name: ${{ matrix.out }}
-        runs-on: docker
+        runs-on: ubuntu-latest
         container:
             image: messense/cargo-zigbuild@sha256:4c18634a3d9c7775683b0f1e313584770d32216623a1273a104b634fa294bf4c
         strategy:
@@ -55,7 +55,7 @@ jobs:
 
     windows:
         name: ${{ matrix.out }}
-        runs-on: docker
+        runs-on: ubuntu-latest
         container:
             image: messense/cargo-xwin@sha256:f3e680c963eff35f77908c78d97ac095d4bef1f69e4fe200447576b34cd251cb
         strategy:
@@ -95,7 +95,7 @@ jobs:
 
     pack:
         needs: [unix, windows]
-        runs-on: docker
+        runs-on: ubuntu-latest
         steps:
             - uses: actions/checkout@v7
 
