@@ -10,6 +10,7 @@ import dev.dominiklol.brokenportals.impl.builder.PortalBuilderGrab
 import dev.dominiklol.brokenportals.impl.builder.PortalBuilderMode
 import dev.dominiklol.brokenportals.impl.builder.PortalBuilderModeRequest
 import dev.dominiklol.brokenportals.impl.builder.PortalBuilderSelection
+import dev.dominiklol.brokenportals.impl.builder.PortalBuilderSpace
 import dev.dominiklol.brokenportals.impl.builder.PortalBuilderState
 import dev.dominiklol.brokenportals.impl.client.gui.PortalBuilderScreen
 import dev.dominiklol.brokenportals.impl.registry.BPItems
@@ -69,6 +70,7 @@ object PortalBuilderClient {
 
     init {
         PlatformUtil.onClientTickEnd {
+            PortalBuildClient.tick()
             if (!MC.options.keyUse.isDown || MC.player == null || MC.screen != null) grabClickHeld = false
             if (grabEdit != null && currentGrab() == null) grabEdit = null
         }
@@ -78,6 +80,7 @@ object PortalBuilderClient {
     }
 
     fun open(stack: ItemStack) {
+        if (PortalBuilderState.mode(stack) == PortalBuilderMode.BUILD) return PortalBuildClient.openMenu()
         MC.setScreen(
             PortalBuilderScreen(
                 PortalBuilderState.mode(stack),
@@ -91,9 +94,17 @@ object PortalBuilderClient {
     fun tryGrabPlane(): Boolean {
         val player = MC.player ?: return false
         val stack = player.mainHandItem
-        if (!player.isCreative || !stack.`is`(BPItems.LINKER) ||
-            PortalBuilderState.mode(stack) != PortalBuilderMode.GRAB_PLANE
-        ) return false
+        if (!player.isCreative || !stack.`is`(BPItems.LINKER)) return false
+
+        if (PortalBuilderState.mode(stack) == PortalBuilderMode.BUILD) {
+            if (!grabClickHeld) {
+                grabClickHeld = MC.options.keyUse.isDown
+                if (player.isShiftKeyDown) PortalBuildClient.openMenu() else PortalBuildClient.click()
+            }
+            return true
+        }
+
+        if (PortalBuilderState.mode(stack) != PortalBuilderMode.GRAB_PLANE) return false
         if (grabClickHeld) return true
         grabClickHeld = MC.options.keyUse.isDown
         if (player.isShiftKeyDown) {
@@ -135,6 +146,7 @@ object PortalBuilderClient {
     @JvmStatic
     fun scrollGrabbedPlane(vertical: Double): Boolean {
         if (MC.screen != null || !vertical.isFinite() || vertical == 0.0) return false
+        if (PortalBuildClient.active()) return PortalBuildClient.scroll(vertical)
 
         val edit = currentGrab() ?: return false
 
@@ -156,6 +168,7 @@ object PortalBuilderClient {
 
     @JvmStatic
     fun clearSelection() {
+        if (PortalBuildClient.active()) return PortalBuildClient.cancel()
         grabEdit = null
         PacketSender.sendToServer(
             BPPackets.PORTAL_BUILDER_MODE_PACKET.of(
@@ -171,6 +184,7 @@ object PortalBuilderClient {
         if (MC.options.hideGui || MC.screen != null || !player.isCreative || !stack.`is`(BPItems.LINKER)) return
 
         val mode = PortalBuilderState.mode(stack)
+        if (mode == PortalBuilderMode.BUILD) return PortalBuildClient.renderGuide(graphics)
         val dim = player.level().dimension().location().toString()
         val selected = PortalBuilderState.selected(stack)
         val pair = PortalBuilderState.pair(stack)
@@ -243,6 +257,7 @@ object PortalBuilderClient {
         if (!player.isCreative || !stack.`is`(BPItems.LINKER) || MC.screen != null) return
 
         val mode = PortalBuilderState.mode(stack)
+        if (mode == PortalBuilderMode.BUILD) return PortalBuildClient.render(poseStack, buffers)
         val dim = level.dimension().location().toString()
         val selected = PortalBuilderState.selected(stack)?.takeIf { it.dim == dim }
         val pair = PortalBuilderState.pair(stack)
@@ -270,27 +285,47 @@ object PortalBuilderClient {
             return
         }
         val creating = mode == PortalBuilderMode.CREATE || mode == PortalBuilderMode.CREATE_PAIR
-        val hit = MC.hitResult as? BlockHitResult
+        val placing = creating || mode == PortalBuilderMode.MOVE_CONTROLLER || mode == PortalBuilderMode.COPY
+        val selectedSpace = selected?.let { PortalBuilderSpace.at(level, it.pos) }
+        if (selected != null && selectedSpace == null) {
+            previewStatus = PreviewStatus("The contraption of the selection is not available", true)
+            return
+        }
+        val hit = (MC.hitResult as? BlockHitResult)?.takeIf {
+            it.type == HitResult.Type.BLOCK &&
+                (!creating || selected == null || PortalBuilderSpace.same(level, it.blockPos, selected.pos))
+        }
 
-        val target = if (hit != null && hit.type == HitResult.Type.BLOCK) {
+        val target = if (hit != null) {
             PortalBuilderSelection.cell(level, hit.blockPos, hit.direction) to hit.direction
         } else {
-            PortalBuilderSelection.airTarget(player.eyePosition, player.lookAngle, if (creating) selected else null)
+            PortalBuilderSelection.airTarget(
+                player, selectedSpace?.takeIf { placing } ?: PortalBuilderSpace.world(player), if (creating) selected else null
+            )
         }
 
         val cam = MC.gameRenderer.mainCamera.position
         val lines = buffers.getBuffer(RenderType.lines())
-        poseStack.pushPose()
-        poseStack.translate(-cam.x, -cam.y, -cam.z)
-        selected?.let { LevelRenderer.renderLineBox(poseStack, lines, AABB(it.pos).inflate(0.01), 0.2f, 0.9f, 1f, 1f) }
 
-        if (target != null) {
+        fun drawBox(space: PortalBuilderSpace, box: AABB, red: Float, green: Float, blue: Float) {
+            poseStack.pushPose()
+            space.applyTo(poseStack, cam)
+            LevelRenderer.renderLineBox(poseStack, lines, space.relative(box), red, green, blue, 1f)
+            poseStack.popPose()
+        }
+
+        if (selected != null && selectedSpace != null) {
+            drawBox(selectedSpace, AABB(selected.pos).inflate(0.01), 0.2f, 0.9f, 1f)
+        }
+
+        val space = target?.let { PortalBuilderSpace.at(level, it.first) }
+        if (target != null && space != null) {
             val [pos, face] = target
             if (creating || mode == PortalBuilderMode.OPENING) {
                 val front =
-                    if (mode == PortalBuilderMode.OPENING) Direction.getNearest(player.lookAngle).opposite else face
+                    if (mode == PortalBuilderMode.OPENING) Direction.getNearest(space.vector(player.lookAngle)).opposite else face
                 val orientation = if (creating && selected != null) selected.orientation
-                else PortalBuilderSelection.orientation(front, player.direction)
+                else PortalBuilderSelection.orientation(front, space.horizontal(player))
                 val nextKey =
                     PreviewKey(level, mode, selected, pos, orientation.front, orientation.top, level.gameTime / 5)
 
@@ -309,11 +344,12 @@ object PortalBuilderClient {
                     val expected = pair?.let { expectedSize(level, it) }
                     val emptyAnchor = candidate.hasEmptyAnchor(level)
                     val matches = expected == null || expected.matches(candidate.shape)
-                    val valid = emptyAnchor && matches
+                    val valid = emptyAnchor && matches && candidate.attached
 
                     previewStatus = PreviewStatus(
                         when {
                             !emptyAnchor -> "Controller needs air at ${candidate.pos.toShortString()}"
+                            !candidate.attached -> "The controller has to touch a block of the contraption"
                             expected != null && !matches -> "Exit must match the ${expected.label()} entrance"
                             else -> "${candidate.size.label()} · ${if (candidate.backed) "Wall-backed" else "Freestanding"}"
                         }, !valid
@@ -321,37 +357,25 @@ object PortalBuilderClient {
 
                     val plane = PortalPlane(candidate.box(), candidate.orientation.front.axis)
 
-                    LevelRenderer.renderLineBox(
-                        poseStack, lines, plane.quadBox,
-                        if (valid) 0.25f else 1f, if (valid) 1f else 0.25f, 0.35f, 1f
-                    )
-                    LevelRenderer.renderLineBox(
-                        poseStack, lines, AABB(candidate.pos).inflate(0.025),
-                        1f, if (emptyAnchor) 0.55f else 0.2f, 0.15f, 1f
-                    )
+                    drawBox(space, plane.quadBox, if (valid) 0.25f else 1f, if (valid) 1f else 0.25f, 0.35f)
+                    drawBox(space, AABB(candidate.pos).inflate(0.025), 1f, if (emptyAnchor) 0.55f else 0.2f, 0.15f)
                 } else {
                     if (mode == PortalBuilderMode.OPENING || selected != null) {
-                        previewStatus = PreviewStatus("Aim at a clear rectangular opening (up to 32 × 32)", true)
+                        previewStatus = PreviewStatus("Needs a clear rectangle without blocks in it, at most 32 × 32", true)
                     }
-                    LevelRenderer.renderLineBox(poseStack, lines, AABB(pos).inflate(0.01), 1f, 0.75f, 0.2f, 1f)
+                    drawBox(space, AABB(pos).inflate(0.01), 1f, 0.75f, 0.2f)
                 }
             } else if (selected != null && (mode == PortalBuilderMode.MOVE_CONTROLLER || mode == PortalBuilderMode.COPY)) {
-                val valid = level.isLoaded(pos) && level.getBlockState(pos).isAir
-                LevelRenderer.renderLineBox(
-                    poseStack,
-                    lines,
-                    AABB(pos).inflate(0.025),
-                    if (valid) 0.2f else 1f,
-                    if (valid) 1f else 0.2f,
-                    0.2f,
-                    1f
-                )
+                val valid = level.isLoaded(pos) && level.getBlockState(pos).isAir &&
+                    PortalBuilderSpace.attached(level, pos, selected.pos.takeIf { mode == PortalBuilderMode.MOVE_CONTROLLER }) &&
+                    (mode == PortalBuilderMode.COPY || PortalBuilderSpace.same(level, pos, selected.pos))
+
+                drawBox(space, AABB(pos).inflate(0.025), if (valid) 0.2f else 1f, if (valid) 1f else 0.2f, 0.2f)
             }
         } else if (creating && selected != null) {
             previewStatus = PreviewStatus("Aim at the plane of the first corner", true)
         }
 
-        poseStack.popPose()
         buffers.endBatch(RenderType.lines())
     }
 

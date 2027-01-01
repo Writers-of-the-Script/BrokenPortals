@@ -5,6 +5,7 @@ import dev.dominiklol.brokenportals.api.PortalShape
 import dev.dominiklol.brokenportals.api.surface.PortalApi
 import net.minecraft.core.BlockPos
 import net.minecraft.core.Direction
+import net.minecraft.world.entity.player.Player
 import net.minecraft.world.level.Level
 import net.minecraft.world.phys.AABB
 import net.minecraft.world.phys.Vec3
@@ -15,7 +16,8 @@ import kotlin.math.min
 internal object PortalBuilderSelection {
     const val MAX_SIZE = 32
 
-    data class Opening(val pos: BlockPos, val orientation: PortalOrientation, val shape: PortalShape, val backed: Boolean) {
+    data class Opening(val pos: BlockPos, val orientation: PortalOrientation, val shape: PortalShape, val backed: Boolean,
+        val attached: Boolean = true) {
         val size get() = PortalBuilderState.OpeningSize(shape.width, shape.height)
 
         fun box(): AABB = shape.localBox(orientation).move(pos)
@@ -33,6 +35,10 @@ internal object PortalBuilderSelection {
 
     fun orientation(front: Direction, horizontal: Direction): PortalOrientation =
         PortalOrientation(front, if (front.axis == Direction.Axis.Y) horizontal else Direction.UP, false)
+
+    fun airTarget(
+        player: Player, space: PortalBuilderSpace, selected: PortalBuilderState.Selection?,
+    ): Pair<BlockPos, Direction>? = airTarget(space.point(player.eyePosition), space.vector(player.lookAngle), selected)
 
     fun airTarget(
         eye: Vec3, look: Vec3, selected: PortalBuilderState.Selection?,
@@ -68,25 +74,35 @@ internal object PortalBuilderSelection {
 
         if (width > MAX_SIZE || height > MAX_SIZE) return null
 
-        val anchorR = minR + (width - 1) / 2
-        val pos = first.offset(orientation.matrix.transform(anchorR, minU, 0))
-
         for (u in minU..maxU) for (r in minR..maxR) {
             val p = first.offset(orientation.matrix.transform(r, u, 0))
             if (!level.isInWorldBounds(p) || !level.isLoaded(p) || !level.isLoaded(p.relative(orientation.front.opposite))) return null
             if (!level.getBlockState(p).canBeReplaced()) return null
         }
 
+        fun cell(r: Int, u: Int) = first.offset(orientation.matrix.transform(r, u, 0))
+        var anchorR = minR + (width - 1) / 2
+        var anchorU = minU
+        var attached = PortalBuilderSpace.attached(level, cell(anchorR, anchorU))
+        if (!attached) search@ for (u in minU..maxU) for (r in minR..maxR) {
+            if (!level.getBlockState(cell(r, u)).isAir || !PortalBuilderSpace.attached(level, cell(r, u))) continue
+            anchorR = r
+            anchorU = u
+            attached = true
+            break@search
+        }
+        val pos = cell(anchorR, anchorU)
+
         val shape = PortalShape(
             width.toDouble(), height.toDouble(),
             offsetRight = (minR + maxR) / 2.0 - anchorR,
-            offsetUp = (height - 1) / 2.0,
+            offsetUp = (minU + maxU) / 2.0 - anchorU,
         )
 
         val depth = PortalApi.backingDepth(level, pos, orientation, shape)
         val backed = depth > 0
         val adjusted = if (backed) shape.copy(offsetFront = -0.5, thickness = depth.toDouble()) else shape
-        return Opening(pos, orientation, adjusted, backed)
+        return Opening(pos, orientation, adjusted, backed, attached)
     }
 
     fun detect(level: Level, seed: BlockPos, orientation: PortalOrientation): Opening? {

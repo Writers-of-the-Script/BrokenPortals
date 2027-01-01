@@ -36,8 +36,8 @@ internal object PortalBuilderState {
     }
 
     fun mode(stack: ItemStack): PortalBuilderMode = PortalBuilderMode.fromId(
-        stack.get(DataComponents.CUSTOM_DATA)?.copyTag()?.takeIf { it.contains(MODE) }?.getInt(MODE) ?: PortalBuilderMode.CREATE.id
-    ) ?: PortalBuilderMode.CREATE
+        stack.get(DataComponents.CUSTOM_DATA)?.copyTag()?.takeIf { it.contains(MODE) }?.getInt(MODE) ?: PortalBuilderMode.BUILD.id
+    ) ?: PortalBuilderMode.BUILD
 
     fun setMode(stack: ItemStack, mode: PortalBuilderMode) {
         CustomData.update(DataComponents.CUSTOM_DATA, stack) {
@@ -94,15 +94,15 @@ internal object PortalBuilderState {
                 putString("dim", value.dim)
                 putInt("front", value.orientation.front.get3DDataValue())
                 putInt("top", value.orientation.top.get3DDataValue())
-                value.grab?.let {
-                    putDouble("grabDistance", it.distance)
-                    putDouble("grabX", it.offset.x)
-                    putDouble("grabY", it.offset.y)
-                    putDouble("grabZ", it.offset.z)
+                value.grab?.let { (val distance, val offset) ->
+                    putDouble("grabDistance", distance)
+                    putDouble("grabX", offset.x)
+                    putDouble("grabY", offset.y)
+                    putDouble("grabZ", offset.z)
                 }
-                value.size?.let {
-                    putDouble("width", it.width)
-                    putDouble("height", it.height)
+                value.size?.let { (val width, val height) ->
+                    putDouble("width", width)
+                    putDouble("height", height)
                 }
             })
         }

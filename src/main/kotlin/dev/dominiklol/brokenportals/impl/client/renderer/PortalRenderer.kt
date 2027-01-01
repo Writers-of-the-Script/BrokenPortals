@@ -127,7 +127,7 @@ object PortalRenderer {
 
     internal var irisMode = false
 
-    private var irisCullProjection: Matrix4f? = null
+    internal var irisCullProjection: Matrix4f? = null
 
     @JvmRecord
     private data class PendingIris(
@@ -1102,6 +1102,13 @@ object PortalRenderer {
         }
     }
 
+    internal fun logNotRepeated(job: Job, view: View, other: PortalControllerBlockEntity) {
+        if (jobCollector.logSkipsThisFrame) LOGGER.info(
+            "[portal] job to {} at depth {} gets views of its own: portal {} can be seen in it",
+            job.b.blockPos, view.depth, other.blockPos
+        )
+    }
+
     internal fun passKey(view: View, job: Job): Long =
         ((portalKey(view.exit) * 31 + portalKey(job.a)) * 31 + portalKey(job.b)) * 31 + view.depth
 
@@ -1396,7 +1403,8 @@ object PortalRenderer {
         ctx: Ctx, job: Job, vPos: Vec3, vView: Matrix4f, projection: Matrix4f, target: TextureTarget,
         rect: IntArray, frustum: Frustum,
     ) {
-        if (!recursionFog || (irisMode && job.a?.noFog != true) || job.world != null || job.mirror || geometryTwist(job) != null) return
+        if (!recursionFog || (irisMode && job.a?.noFog != true) || job.world != null || job.mirror ||
+            (geometryTwist(job) != null && job.a?.noFog != true)) return
         val color = (lastTerrainFog ?: frameFog)?.color ?: if (irisMode) Fog.capture().color else return
         val pv = Matrix4f(projection).mul(vView)
 
@@ -1467,6 +1475,7 @@ object PortalRenderer {
                 PortalStencilTarget.repeatTargetUnsupported = false
                 PortalGpuProfiler.clear()
                 PortalOcclusionQueries.clear()
+                RepeatVisibility.clear()
                 IrisPlaceholderDepth.clear()
             }
         }
@@ -1577,7 +1586,14 @@ object PortalRenderer {
 
         if (!job.mirror && ctx.world == null) ImmPtlViews.prepareTarget(ctx.level, target, depth)
 
-        withCameraAt(camera, fogSamplePos(job, vPos), vView) { setupFogColor(ctx) }
+        val fogPos = fogSamplePos(job, vPos)
+        val fluid = withCameraAt(camera, fogPos, vView) {
+            setupFogColor(ctx)
+            camera.fluidInCamera
+        }
+        val otherFluid = camera.fluidInCamera != fluid
+        fun withExitFluid(draw: () -> Unit) = if (otherFluid) withCameraAt(camera, fogPos, vView, draw) else draw()
+
         val fog = RenderSystem.getShaderFogColor()
         target.setClearColor(fog[0], fog[1], fog[2], 1f)
 
@@ -1610,8 +1626,10 @@ object PortalRenderer {
         if (!copiedSky) {
             withIdentityModelView {
                 RenderSystem.setShader { GameRenderer.getPositionShader() }
-                ctx.lr.renderSky(vView, ctx.baseProjection, partial, camera, foggy) {
-                    FogRenderer.setupFog(camera, FogRenderer.FogMode.FOG_SKY, renderDistance, foggy, partial)
+                withExitFluid {
+                    ctx.lr.renderSky(vView, ctx.baseProjection, partial, camera, foggy) {
+                        FogRenderer.setupFog(camera, FogRenderer.FogMode.FOG_SKY, renderDistance, foggy, partial)
+                    }
                 }
             }
 
@@ -1620,8 +1638,8 @@ object PortalRenderer {
         }
 
         val terrainDistance = max(renderDistance, 32f)
-        FogRenderer.setupFog(camera, FogRenderer.FogMode.FOG_TERRAIN, terrainDistance, foggy, partial)
-        if (terrainFogOffset > 0f && !foggy && camera.fluidInCamera == FogType.NONE &&
+        withExitFluid { FogRenderer.setupFog(camera, FogRenderer.FogMode.FOG_TERRAIN, terrainDistance, foggy, partial) }
+        if (terrainFogOffset > 0f && !foggy && fluid == FogType.NONE &&
             RenderSystem.getShaderFogEnd() >= terrainDistance * 0.9f
         ) {
             RenderSystem.setShaderFogStart(RenderSystem.getShaderFogStart() + terrainFogOffset)
@@ -1631,7 +1649,7 @@ object PortalRenderer {
 
         val ref = frameFog
 
-        if (ref != null && !insideImmPtl && ctx.world == null && !foggy && camera.fluidInCamera == FogType.NONE &&
+        if (ref != null && !insideImmPtl && ctx.world == null && !foggy && fluid == FogType.NONE &&
             RenderSystem.getShaderFogEnd() >= terrainDistance * 0.9f
         ) {
             val range = if (depth > 1 && job.a?.noFog == true) floatArrayOf(NO_FOG, NO_FOG * 2f)
@@ -1987,7 +2005,7 @@ object PortalRenderer {
         return intArrayOf(x0, y0, max(1, x1 - x0), max(1, y1 - y0))
     }
 
-    private fun twistCullProjection(projection: Matrix4f): Matrix4f =
+    internal fun twistCullProjection(projection: Matrix4f): Matrix4f =
         Matrix4f().scaling(0.25f, 0.25f, 1f).mul(projection)
 
     internal fun applyScissor(rect: IntArray?) {
@@ -2870,9 +2888,39 @@ object PortalRenderer {
         else -> emptyList()
     }
 
+    internal interface CapOutput {
+        fun buffer(pos: BlockPos, state: BlockState): VertexConsumer
+        fun finish()
+    }
+
+    private class CapBatches(private val bufs: MultiBufferSource.BufferSource) : CapOutput {
+        private val used = HashSet<RenderType>()
+
+        override fun buffer(pos: BlockPos, state: BlockState): VertexConsumer {
+            val type = capRenderType(state)
+            used += type
+            return bufs.getBuffer(type)
+        }
+
+        override fun finish() {
+            if (irisMode) {
+                RenderSystem.enablePolygonOffset()
+                RenderSystem.polygonOffset(0f, -4f)
+            }
+            try {
+                for (type in used) bufs.endBatch(type)
+            } finally {
+                if (irisMode) {
+                    RenderSystem.polygonOffset(0f, 0f)
+                    RenderSystem.disablePolygonOffset()
+                }
+            }
+        }
+    }
+
     private fun emitCapSection(
         level: ClientLevel, pos: BlockPos, state: BlockState, section: List<Vec3>, face: Direction, normal: Vec3, inset: Double,
-        cam: Vec3, bufs: MultiBufferSource.BufferSource, pose: PoseStack, used: MutableSet<RenderType>, light: Int,
+        cam: Vec3, out: CapOutput, pose: PoseStack, light: Int,
     ) {
         if (section.size < 3) return
         // From all corners: clipping can leave some on top of each other.
@@ -2897,11 +2945,7 @@ object PortalRenderer {
         val red = (tint shr 16 and 255) / 255f * shade
         val green = (tint shr 8 and 255) / 255f * shade
         val blue = (tint and 255) / 255f * shade
-        val type = capRenderType(state)
-
-        used.add(type)
-
-        val consumer = bufs.getBuffer(type)
+        val consumer = out.buffer(pos, state)
 
         fun vertex(p: Vec3) {
             val relative = p.subtract(cam).subtract(normal.scale(inset))
@@ -2920,8 +2964,7 @@ object PortalRenderer {
     }
 
     private fun emitOrientedCaps(
-        level: ClientLevel, plane: PortalPlane, cam: Vec3,
-        bufs: MultiBufferSource.BufferSource, pose: PoseStack,
+        level: ClientLevel, plane: PortalPlane, cam: Vec3, out: CapOutput, pose: PoseStack,
     ) {
         val d = plane.signedDistance(cam)
         if (abs(d) < 1e-5) return
@@ -2934,7 +2977,6 @@ object PortalRenderer {
         val u1 = min(ceil(box.max(ua)).toInt(), u0 + CAP_MAX_SIDE)
         val v0 = floor(box.min(va)).toInt()
         val v1 = min(ceil(box.max(va)).toInt(), v0 + CAP_MAX_SIDE)
-        val used = HashSet<RenderType>()
         val inset = max(CAP_CLIP_INSET, abs(d) * CAP_CLIP_INSET_PER_BLOCK)
         val c = plane.center
         val coordinates = IntArray(3)
@@ -3011,30 +3053,17 @@ object PortalRenderer {
                         polygon = clip(polygon, axis, w + part.min(axis), 1.0)
                         polygon = clip(polygon, axis, w + part.max(axis), -1.0)
                     }
-                    emitCapSection(level, pos, state, polygon, face, normal, inset, cam, bufs, pose, used,
+                    emitCapSection(level, pos, state, polygon, face, normal, inset, cam, out, pose,
                         capLight(level, light, u, v, pos, state, face))
                 }
             }
         }
 
-        if (irisMode) {
-            RenderSystem.enablePolygonOffset()
-            RenderSystem.polygonOffset(0f, -4f)
-        }
-
-        try {
-            for (type in used) bufs.endBatch(type)
-        } finally {
-            if (irisMode) {
-                RenderSystem.polygonOffset(0f, 0f)
-                RenderSystem.disablePolygonOffset()
-            }
-        }
+        out.finish()
     }
 
     private fun emitPartialCap(
-        level: ClientLevel, plane: PortalPlane, cap: Cap, inset: Double, cam: Vec3,
-        bufs: MultiBufferSource.BufferSource, pose: PoseStack, used: MutableSet<RenderType>,
+        level: ClientLevel, plane: PortalPlane, cap: Cap, inset: Double, cam: Vec3, out: CapOutput, pose: PoseStack,
     ) {
         val axis = cap.face.axis
         val [ua, va] = OTHER_AXES.getValue(axis)
@@ -3045,7 +3074,7 @@ object PortalRenderer {
             if (at <= box.min(axis) || at >= box.max(axis)) continue
             fun corner(u: Double, v: Double) = Vec3.ZERO.with(axis, at).with(ua, u).with(va, v)
             emitCapSection(level, cap.pos, cap.state, listOf(corner(box.min(ua), box.min(va)), corner(box.max(ua), box.min(va)),
-                corner(box.max(ua), box.max(va)), corner(box.min(ua), box.max(va))), cap.face, normal, inset, cam, bufs, pose, used,
+                corner(box.max(ua), box.max(va)), corner(box.min(ua), box.max(va))), cap.face, normal, inset, cam, out, pose,
                 cap.light)
         }
     }
@@ -3053,12 +3082,16 @@ object PortalRenderer {
     internal fun emitClipCaps(
         owner: PortalControllerBlockEntity, plane: PortalPlane, cam: Vec3,
         bufs: MultiBufferSource.BufferSource, pose: PoseStack,
+    ) = emitClipCaps(owner, plane, cam, CapBatches(bufs), pose)
+
+    internal fun emitClipCaps(
+        owner: PortalControllerBlockEntity, plane: PortalPlane, cam: Vec3, out: CapOutput, pose: PoseStack,
     ) {
         if (!capsEnabled(null, owner)) return
         val level = owner.level as? ClientLevel ?: return
 
         if (plane.oriented) {
-            emitOrientedCaps(level, plane, cam, bufs, pose)
+            emitOrientedCaps(level, plane, cam, out, pose)
             return
         }
 
@@ -3079,14 +3112,14 @@ object PortalRenderer {
         if (caps.isEmpty()) return
 
         val mc = Minecraft.getInstance()
-        val used = HashSet<RenderType>()
+
         val inset = max(CAP_CLIP_INSET, abs(plane.signedDistance(cam)) * CAP_CLIP_INSET_PER_BLOCK)
         for (cap in caps) {
             if (level.getBlockState(cap.pos) != cap.state) continue
             if (cl.onBoundary && Block.shouldRenderFace(cap.state, level, cap.pos, cap.face, cap.pos.relative(cap.face))) continue
 
             if (!cl.onBoundary && !cap.state.isSolidRender(level, cap.pos)) {
-                emitPartialCap(level, plane, cap, inset, cam, bufs, pose, used)
+                emitPartialCap(level, plane, cap, inset, cam, out, pose)
                 continue
             }
 
@@ -3095,11 +3128,7 @@ object PortalRenderer {
             val quads = model.getQuads(cap.state, cap.face, capRandom)
 
             if (quads.isEmpty()) continue
-            val type = capRenderType(cap.state)
-
-            used += type
-
-            val consumer = bufs.getBuffer(type)
+            val consumer = out.buffer(cap.pos, cap.state)
 
             pose.pushPose()
 
@@ -3123,19 +3152,7 @@ object PortalRenderer {
             pose.popPose()
         }
 
-        if (!irisMode) {
-            for (type in used) bufs.endBatch(type)
-            return
-        }
-
-        RenderSystem.enablePolygonOffset()
-        RenderSystem.polygonOffset(if (irisMode) 0f else -1f, -4f)
-        try {
-            for (t in used) bufs.endBatch(t)
-        } finally {
-            RenderSystem.polygonOffset(0f, 0f)
-            RenderSystem.disablePolygonOffset()
-        }
+        out.finish()
     }
 
     internal fun setProjection(m: Matrix4f) = RenderSystem.setProjectionMatrix(m, VertexSorting.DISTANCE_TO_ORIGIN)

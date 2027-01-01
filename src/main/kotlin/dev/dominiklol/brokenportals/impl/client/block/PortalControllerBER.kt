@@ -8,6 +8,9 @@ import dev.dominiklol.brokenportals.impl.ForceRuntimeInit
 import dev.dominiklol.brokenportals.impl.action.builder.ActionBuilderMode
 import dev.dominiklol.brokenportals.impl.action.builder.ActionBuilderState
 import dev.dominiklol.brokenportals.impl.block.PortalControllerBlockEntity
+import dev.dominiklol.brokenportals.impl.builder.PortalBuilderMode
+import dev.dominiklol.brokenportals.impl.builder.PortalBuilderState
+import dev.dominiklol.brokenportals.impl.client.handling.PortalBuildClient
 import dev.dominiklol.brokenportals.impl.client.handling.PortalRouteClient
 import dev.dominiklol.brokenportals.impl.client.renderer.PortalRenderer
 import dev.dominiklol.brokenportals.impl.gun.PortalGun
@@ -148,6 +151,8 @@ class PortalControllerBER : BlockEntityRenderer<PortalControllerBlockEntity> {
         val GUN_BLACK = hex(0x1E1E24)
         const val RIM_WIDTH = 0.07
 
+        internal val SIMPLE_BOX = AABB(0.35, 0.35, 0.35, 0.65, 0.65, 0.65)
+
         private fun hex(rgb: Int) = Color(
             ((rgb shr 16) and 0xFF) / 255f,
             ((rgb shr 8) and 0xFF) / 255f,
@@ -178,6 +183,11 @@ class PortalControllerBER : BlockEntityRenderer<PortalControllerBlockEntity> {
         val held = player.mainHandItem
         val targetingAction = held.`is`(BPItems.ACTION_BUILDER) && ActionBuilderState.mode(held) == ActionBuilderMode.TARGET
         if (!targetingAction && !held.`is`(BPItems.MASK_TOOL) && !held.`is`(BPItems.LINKER) && !player.offhandItem.`is`(BPItems.LINKER)) return
+
+        if (held.`is`(BPItems.LINKER) && PortalBuilderState.mode(held) == PortalBuilderMode.BUILD) {
+            renderSimple(be, poseStack, bufferSource)
+            return
+        }
         val level = be.level ?: return
 
         val origin = Vec3.atLowerCornerOf(be.blockPos)
@@ -277,7 +287,7 @@ class PortalControllerBER : BlockEntityRenderer<PortalControllerBlockEntity> {
             label += "Mirror" to CYAN_TEXT
         } else if (route == null) {
             label += (if (be.linkMode == PortalLinkMode.MASTER) "Use an entrance or set a default"
-                else "not linked") to YELLOW_TEXT
+            else "not linked") to YELLOW_TEXT
         } else if (route.dimension() != level.dimension()) {
             label += "$heading ${route.pos().toShortString()} in ${route.dimension().location()}" to CYAN_TEXT
             if (PortalRouteClient.partner(be) == null) label += "Destination unavailable" to GREY
@@ -316,13 +326,27 @@ class PortalControllerBER : BlockEntityRenderer<PortalControllerBlockEntity> {
                     partnerOutline(poseStack, lines(), other, origin, 0.3f, 0.9f, 1f, be)
                     label += "${if (be.linkMode == PortalLinkMode.PAIR) "⇄" else heading} ${target.toShortString()}" to CYAN_TEXT
                     label += (if (!works) "size / facing mismatch" else if (be.linkMode == PortalLinkMode.PAIR) "pair OK"
-                        else "route OK") to (if (works) GREEN_TEXT else RED_TEXT)
+                    else "route OK") to (if (works) GREEN_TEXT else RED_TEXT)
                     if (be.exitOnly && other.exitOnly) label += "both ends exit-only" to YELLOW_TEXT
                 }
             }
         }
 
         queueLabel(be.controllerCenter, label)
+    }
+
+    private fun renderSimple(be: PortalControllerBlockEntity, poseStack: PoseStack, buffers: MultiBufferSource) {
+        if (be.isGunPortal) return
+        val [r, g, b] = PortalBuildClient.markerColor(be)
+        DebugRenderer.renderFilledBox(poseStack, buffers, SIMPLE_BOX, r, g, b, 0.45f)
+        LevelRenderer.renderLineBox(poseStack, buffers.getBuffer(RenderType.lines()), SIMPLE_BOX, r, g, b, 1f)
+        if (be.isInfinite) return
+
+        // Portals can be moved away from their controller, so show which one it belongs to.
+        val nearest = be.portalPlane.closestOnPlane(be.controllerCenter).subtract(be.controllerCenter)
+        if (nearest.length() < 1.0) return
+        val center = Vec3(0.5, 0.5, 0.5)
+        line(buffers.getBuffer(RenderType.lines()), poseStack.last(), center, center.add(be.localVector(nearest)), Color(r, g, b, 0.6f))
     }
 
     private fun renderGunRim(be: PortalControllerBlockEntity, poseStack: PoseStack, buffers: MultiBufferSource) {

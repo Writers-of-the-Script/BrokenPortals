@@ -30,7 +30,7 @@ object PortalGeometryInterpolation {
     @JvmField var minRoll = 0.5f
     @JvmField var maxRoll = 90f
     @JvmField var distance = 2f
-    private const val SEAM = 1.05f
+    internal const val SEAM = 1.05f
     private const val MAX_FIELDS = 4
     private val LOGGER = LogUtils.getLogger()
     private var warned = false
@@ -158,7 +158,7 @@ object PortalGeometryInterpolation {
         return pair?.exit
     }
 
-    private fun select(level: Level?, eye: Vec3, required: Twist? = null): List<Twist> {
+    internal fun select(level: Level?, eye: Vec3, required: Twist? = null): List<Twist> {
         val list = byLevel[level] ?: return listOfNotNull(required)
         val nearest = list.asSequence().filter { it != required }
             .sortedWith(compareBy<Twist> { it.bounds().distanceToSqr(eye) }
