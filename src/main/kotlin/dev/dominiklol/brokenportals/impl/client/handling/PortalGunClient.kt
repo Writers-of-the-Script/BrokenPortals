@@ -1,7 +1,6 @@
 package dev.dominiklol.brokenportals.impl.client.handling
 
 import net.minecraft.client.player.LocalPlayer
-import net.minecraft.world.InteractionHand
 import net.thebrokenscript.brokencore.api.network.PacketSender
 import net.thebrokenscript.brokencore.api.util.Side
 import net.thebrokenscript.brokencore.api.util.SideOnly
@@ -18,10 +17,10 @@ object PortalGunClient {
     @JvmStatic
     fun fire(player: LocalPlayer?, color: Int): Boolean {
         if (player == null || !holding(player) || player.isSpectator) return false
-        val item = player.mainHandItem.item
+        val item = player.mainHandItem.item as PortalGunItem
         if (!player.cooldowns.isOnCooldown(item)) {
             player.cooldowns.addCooldown(item, PortalGun.COOLDOWN_TICKS)
-            player.swing(InteractionHand.MAIN_HAND)
+
             PacketSender.sendToServer(BPPackets.PORTAL_GUN_FIRE_PACKET.of(PortalGunFire(color)))
         }
         return true

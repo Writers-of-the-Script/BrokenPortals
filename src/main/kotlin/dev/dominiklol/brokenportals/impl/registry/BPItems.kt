@@ -57,10 +57,6 @@ object BPItems {
             rarity(Rarity.EPIC)
             fireResistant()
         }
-
-        model {
-            handheldItem(item)
-        }
     }
 
     @JvmField
