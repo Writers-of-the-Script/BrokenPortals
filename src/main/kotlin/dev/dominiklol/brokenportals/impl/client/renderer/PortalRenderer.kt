@@ -224,7 +224,9 @@ object PortalRenderer {
 
     private const val OBLIQUE_FAR_SCALE = 16f
     private const val NDC_MARGIN = 0.03f
-    private const val FOG_SAMPLE_INSET = 1.0
+    private const val FOG_SAMPLE_INSET = 0.1
+    private const val FOG_SAMPLE_MARGIN = 0.25
+    private const val FOG_SAMPLE_MAX_SIDE = 16.0
     private const val IRIS_KEEP_FRAME = 0.7
 
     private val LOGGER = LogUtils.getLogger()
@@ -941,16 +943,32 @@ object PortalRenderer {
         }
     }
 
-    private fun fogSamplePos(job: Job, vPos: Vec3): Vec3 {
+    private fun fogSamplePos(level: ClientLevel, job: Job, vPos: Vec3): Vec3 {
         val plane = job.planeB
-        val b = plane.quadBox
-        val onExit = if (plane.oriented) plane.closestOnPlane(vPos) else Vec3(
-            vPos.x.coerceIn(b.minX, b.maxX),
-            vPos.y.coerceIn(b.minY, b.maxY),
-            vPos.z.coerceIn(b.minZ, b.maxZ),
-        )
-        val inward = if (plane.signedDistance(vPos) > 0.0) -FOG_SAMPLE_INSET else FOG_SAMPLE_INSET
-        return onExit.add(plane.normal.scale(inward))
+        val box = plane.box
+        val inward = plane.normal.scale(if (plane.signedDistance(vPos) > 0.0) -FOG_SAMPLE_INSET else FOG_SAMPLE_INSET)
+
+        var near = plane.toLocal(vPos)
+        for (axis in Direction.Axis.entries) {
+            val margin = min(FOG_SAMPLE_MARGIN, (box.max(axis) - box.min(axis)) / 4)
+            near = near.with(axis, if (axis == plane.axis) plane.center.get(axis)
+            else near.get(axis).coerceIn(box.min(axis) + margin, box.max(axis) - margin))
+        }
+        near = plane.toWorld(near)
+        val sample = near.add(inward)
+
+        val large = Direction.Axis.entries.any { it != plane.axis && box.max(it) - box.min(it) > FOG_SAMPLE_MAX_SIDE }
+        if (large || !inFluid(level, sample)) return sample
+
+        var middle = plane.center
+        if (!plane.oriented && plane.axis != Direction.Axis.Y) middle = middle.with(Direction.Axis.Y, near.y)
+        return middle.add(inward).takeIf { !inFluid(level, it) } ?: sample
+    }
+
+    private fun inFluid(level: ClientLevel, p: Vec3): Boolean {
+        val pos = BlockPos.containing(p)
+        val fluid = level.getFluidState(pos)
+        return !fluid.isEmpty && p.y < pos.y + fluid.getHeight(level, pos)
     }
 
     private fun setupFogColor(ctx: Ctx) {
@@ -1586,7 +1604,7 @@ object PortalRenderer {
 
         if (!job.mirror && ctx.world == null) ImmPtlViews.prepareTarget(ctx.level, target, depth)
 
-        val fogPos = fogSamplePos(job, vPos)
+        val fogPos = fogSamplePos(ctx.level, job, vPos)
         val fluid = withCameraAt(camera, fogPos, vView) {
             setupFogColor(ctx)
             camera.fluidInCamera

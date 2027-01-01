@@ -163,6 +163,7 @@
         "client.features.portal.MinecraftLevelRendererAccessor",
         "client.features.portal.MinecraftPortalGunMixin",
         "client.features.portal.MinecraftPortalInteractMixin",
+        "client.features.portal.OptionsPortalKeysMixin",
         "client.features.portal.ParticleEngineAccessor",
         "client.features.portal.ParticleEngineSelfMixin",
         "client.features.portal.PortalBuilderMouseMixin",

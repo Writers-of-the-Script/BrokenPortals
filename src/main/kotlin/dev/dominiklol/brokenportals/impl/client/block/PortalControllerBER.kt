@@ -8,6 +8,7 @@ import dev.dominiklol.brokenportals.impl.ForceRuntimeInit
 import dev.dominiklol.brokenportals.impl.action.builder.ActionBuilderMode
 import dev.dominiklol.brokenportals.impl.action.builder.ActionBuilderState
 import dev.dominiklol.brokenportals.impl.block.PortalControllerBlockEntity
+import dev.dominiklol.brokenportals.impl.block.PortalMaskAxes
 import dev.dominiklol.brokenportals.impl.builder.PortalBuilderMode
 import dev.dominiklol.brokenportals.impl.builder.PortalBuilderState
 import dev.dominiklol.brokenportals.impl.client.handling.PortalBuildClient
@@ -36,8 +37,10 @@ import net.thebrokenscript.brokencore.api.event.GameEvent.Companion.on
 import net.thebrokenscript.brokencore.api.util.Side
 import net.thebrokenscript.brokencore.api.util.SideOnly
 import kotlin.math.abs
+import kotlin.math.cos
 import kotlin.math.max
 import kotlin.math.min
+import kotlin.math.sin
 
 @ForceRuntimeInit
 @SideOnly(Side.CLIENT)
@@ -149,7 +152,11 @@ class PortalControllerBER : BlockEntityRenderer<PortalControllerBlockEntity> {
         val MAGENTA = Color(1f, 0.3f, 1f)
         val GUN_RED = hex(0xA8121C)
         val GUN_BLACK = hex(0x1E1E24)
+        val GUN_RED_EDGE = hex(0xFF5A4A)
+        val GUN_BLACK_EDGE = hex(0x6A6A7C)
         const val RIM_WIDTH = 0.07
+        private const val RIM_GAP = 0.01
+        private const val RIM_STEPS = 72
 
         internal val SIMPLE_BOX = AABB(0.35, 0.35, 0.35, 0.65, 0.65, 0.65)
 
@@ -350,38 +357,58 @@ class PortalControllerBER : BlockEntityRenderer<PortalControllerBlockEntity> {
     }
 
     private fun renderGunRim(be: PortalControllerBlockEntity, poseStack: PoseStack, buffers: MultiBufferSource) {
-        val n = PortalGun.outward(be)
-        val origin = Vec3.atLowerCornerOf(be.blockPos)
-        val o = be.portalBox.move(origin.reverse())
+        val plane = be.portalPlane
+        if (!plane.hasArea) return
+        val axes = PortalMaskAxes(be, plane)
+
+        val across = be.localVector(axes.across)
+        val down = be.localVector(axes.down)
+
+        val center = be.localVector(plane.center.subtract(be.controllerCenter)).add(0.5, 0.5, 0.5)
+            .add(dir(PortalGun.outward(be)).scale(RIM_GAP))
+
+        val width = across.length() / 2
+        val height = down.length() / 2
+        val right = across.normalize()
+        val up = down.normalize().reverse()
+
         val c = if (be.gunColor == PortalGun.BLACK) GUN_BLACK else GUN_RED
+        val light = if (be.gunColor == PortalGun.BLACK) GUN_BLACK_EDGE else GUN_RED_EDGE
+        val out = buffers.getBuffer(RenderType.debugQuads())
+        val pose = poseStack.last()
 
-        val [a1, a2] = Direction.Axis.entries.filter { it != n.axis }.let { it[0] to it[1] }
-        val plane = o.center.get(n.axis)
-        val step = n.axisDirection.step.toDouble()
-        val depth = minOf(plane + step * 0.004, plane + step * 0.012) to maxOf(plane + step * 0.004, plane + step * 0.012)
-
-        fun box(r1: Pair<Double, Double>, r2: Pair<Double, Double>): AABB {
-            val r = mapOf(a1 to r1, a2 to r2, n.axis to depth)
-            (val first, val second) = r.getValue(Direction.Axis.X)
-            (val first1 = first, val second1 = second) = r.getValue(Direction.Axis.Y)
-            (val first2 = first, val second2 = second) = r.getValue(Direction.Axis.Z)
-            return AABB(first, first1, first2, second, second1, second2)
+        fun vertex(p: Vec3, color: Color, alpha: Float) {
+            out.addVertex(pose, p.x.toFloat(), p.y.toFloat(), p.z.toFloat()).setColor(color.r, color.g, color.b, alpha)
         }
 
-        val t = RIM_WIDTH
-        val min1 = o.min(a1); val max1 = o.max(a1)
-        val min2 = o.min(a2); val max2 = o.max(a2)
-        for (b in listOf(
-            box(min1 - t to max1 + t, min2 - t to min2),
-            box(min1 - t to max1 + t, max2 to max2 + t),
-            box(min1 - t to min1, min2 to max2),
-            box(max1 to max1 + t, min2 to max2),
-        )) {
-            DebugRenderer.renderFilledBox(poseStack, buffers, b, c.r, c.g, c.b, 1f)
+        fun oval(grow: Double) = Array(RIM_STEPS) {
+            val angle = 2 * Math.PI * it / RIM_STEPS
+            center.add(right.scale((width + grow) * cos(angle))).add(up.scale((height + grow) * sin(angle)))
         }
 
-        if (be.linkedPos == null) {
-            DebugRenderer.renderFilledBox(poseStack, buffers, box(min1 to max1, min2 to max2), c.r, c.g, c.b, 0.45f)
+        fun band(from: Array<Vec3>, a: Color, alphaA: Float, to: Array<Vec3>, b: Color, alphaB: Float) {
+            for (i in 0 until RIM_STEPS) {
+                val next = (i + 1) % RIM_STEPS
+                vertex(from[i], a, alphaA)
+                vertex(from[next], a, alphaA)
+                vertex(to[next], b, alphaB)
+                vertex(to[i], b, alphaB)
+            }
+        }
+
+        val inner = oval(-RIM_WIDTH * 0.25)
+        val middle = oval(RIM_WIDTH * 0.25)
+        val outer = oval(RIM_WIDTH)
+        band(inner, light, 1f, middle, c, 1f)
+        band(middle, c, 1f, outer, c, 1f)
+        band(outer, c, 0.6f, oval(RIM_WIDTH * 2), c, 0f)
+
+        if (be.linkedPos == null) for (i in 0 until RIM_STEPS) {
+            val next = inner[(i + 1) % RIM_STEPS]
+            vertex(center, c, 0.45f)
+            vertex(inner[i], c, 0.45f)
+            vertex(next, c, 0.45f)
+            vertex(next, c, 0.45f)
         }
     }
 

@@ -13,7 +13,7 @@ class PortalGunFirePacket : EndecPacket<PortalGunFirePacket, PortalGunFire>(Port
         if (!cx.isServerbound) return
         cx.enqueueWork {
             val player = cx.player as? ServerPlayer ?: return@enqueueWork
-            PortalGun.fire(player, data.color)
+            if (data.color == PortalGunFire.RESET) PortalGun.reset(player) else PortalGun.fire(player, data.color)
         }
     }
 

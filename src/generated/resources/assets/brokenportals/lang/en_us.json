@@ -10,5 +10,6 @@
   "item.brokenportals.portal_gun": "Aperture Science Handheld Portal Device",
   "item.brokenportals.portal_linker": "Portal Builder",
   "item.brokenportals.portal_mask": "Portal Mask Tool",
-  "itemGroup.brokenportals.tbs": "BrokenPortals"
+  "itemGroup.brokenportals.tbs": "BrokenPortals",
+  "key.brokenportals.reset_portal_gun": "Reset Portal Gun Portals"
 }
