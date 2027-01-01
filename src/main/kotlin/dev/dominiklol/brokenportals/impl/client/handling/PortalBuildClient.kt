@@ -448,7 +448,11 @@ internal object PortalBuildClient {
             old.pitch + edit.pitch.toFloat(), old.yaw + edit.yaw.toFloat(), old.roll + edit.roll.toFloat()
         )
         val frame = rotation.frame(o)
-        fun axis(v: Vec3) = if (turned) portal.worldVector(frame.vector(v)) else plane.frame?.vector(v) ?: v
+        val upright = plane.frame == null && rotation.pitch == 0f && rotation.yaw == 0f &&
+            (portal.interpolateGeometry || PortalRouteClient.partner(portal)?.interpolateGeometry == true)
+
+        fun axis(v: Vec3) = if (turned && !upright) portal.worldVector(frame.vector(v)) else plane.frame?.vector(v) ?: v
+
         (val width, val height) = size(portal)
         val right = PortalBuildMath.vec(o.right)
         val pose = Pose(

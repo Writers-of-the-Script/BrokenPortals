@@ -484,9 +484,28 @@ class PortalControllerBlockEntity(type: BlockEntityType<*>, pos: BlockPos, state
         if (!level.isClientSide) PortalCrossings.invalidate()
     }
 
+    internal fun keepFrameForInterpolation(): Boolean {
+        if (!rotateAperture || obbRotation.pitch != 0f || obbRotation.yaw != 0f || roll == 0f) return false
+
+        if (animating || layers.isNotEmpty() || contributions.isNotEmpty()) return false
+
+        if (!interpolateGeometry && partner()?.interpolateGeometry != true) return false
+
+        rotateAperture = false
+
+        return true
+    }
+
     fun serverTick(level: ServerLevel) {
         if (!boxReady || (level.gameTime + blockPos.asLong()) % BOX_REFRESH_TICKS == 0L) refreshBox()
+
         if (mounted || (level.gameTime + blockPos.asLong()) % 20L == 0L) refreshMount(level)
+
+        if ((level.gameTime + blockPos.asLong()) % 20L == 0L && keepFrameForInterpolation()) {
+            PortalCrossings.invalidate()
+            markChanged()
+        }
+
         PortalMotions.serverTick(this, level)
 
         PortalCrossings.tick(level)

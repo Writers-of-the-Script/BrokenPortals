@@ -311,7 +311,7 @@ internal object PortalBuildMath {
             return eye.add(look.scale(t)).distanceTo(p) / (size * t + 0.03)
         }
 
-        handles(pose, eye).map { it to miss(it.point(pose), 0.025) }.minBy { it.second }.let { if (it.second <= 1.0) return it.first }
+        handles(pose, eye).map { it to miss(it.point(pose), 0.025) }.minBy { it.second }.let { (val first, val second) -> if (second <= 1.0) return first }
         return RINGS.map { h -> h to ring(pose.center, h.axis(pose), pose.ringRadius, 96).minOf { miss(it, 0.015) } }
             .minBy { it.second }.takeIf { it.second <= 1.0 }?.first
     }

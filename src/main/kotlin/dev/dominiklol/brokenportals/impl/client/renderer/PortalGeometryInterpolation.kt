@@ -66,7 +66,10 @@ object PortalGeometryInterpolation {
     internal data class PairTwist(val entry: Twist, val exit: Twist)
 
     internal fun createPair(entry: PortalPlane, exit: PortalPlane, transform: PortalTransform): PairTwist? {
-        if (entry.oriented || exit.oriented) return null
+        if (entry.oriented || exit.oriented) {
+            debugOutput("turned-frame") { "a portal frame is turned (pitch, yaw, Rotate aperture or contraption), not supported" }
+            return null
+        }
 
         if (!minRoll.isFinite() || !maxRoll.isFinite() || !distance.isFinite()) return null
 
@@ -344,9 +347,10 @@ object PortalGeometryInterpolation {
     }
 
     private val SODIUM_MAIN_POSITION = Regex("""\b_vert_position\s*\+\s*translation\b""")
-    private val SODIUM_TRANSLATION = Regex("""\bvec3\s+translation\s*=\s*u_RegionOffset\s*\+\s*_get_draw_translation\s*\(\s*_draw_id\s*\)\s*;""")
+    private val SODIUM_TRANSLATION = Regex("""\bvec3\s+translation\s*=[\s(]*u_RegionOffset\s*\+\s*_get_draw_translation\s*\(\s*_draw_id\s*\)[\s)]*;""")
     private val IRIS_VERTEX = Regex("""\bvec4\s+getVertexPosition\s*\(\s*(?:void)?\s*\)""")
     private val IRIS_POSITION = Regex("""\b_vert_position\s*\+\s*(?:u_RegionOffset\s*\+\s*_get_draw_translation\s*\(\s*_draw_id\s*\)|_get_draw_translation\s*\(\s*_draw_id\s*\)\s*\+\s*u_RegionOffset)""")
+    private val IRIS_RETURN = Regex("""(?<=\breturn\svec4\()[^;{}]*\b_vert_position\b[^;{}]*(?=,\s*1\.0\s*\)\s*;)""")
 
     @JvmStatic
     fun patchSodium(source: String): String {
@@ -355,8 +359,12 @@ object PortalGeometryInterpolation {
 
         val iris = IRIS_VERTEX.find(source)
         val start = iris ?: MAIN.find(source) ?: return source
-        val position = if (iris != null || !SODIUM_TRANSLATION.containsMatchIn(source)) IRIS_POSITION else SODIUM_MAIN_POSITION
         val tail = source.substring(start.range.first)
+        val position = when {
+            iris == null && SODIUM_TRANSLATION.containsMatchIn(source) -> SODIUM_MAIN_POSITION
+            iris != null && !IRIS_POSITION.containsMatchIn(tail) -> IRIS_RETURN
+            else -> IRIS_POSITION
+        }
 
         if (!position.containsMatchIn(tail)) {
             debugOutput("source-miss-${iris != null}") { "Sodium terrain shader detected, but position expression did not match" }

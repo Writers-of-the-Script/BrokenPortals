@@ -1114,6 +1114,7 @@ object PortalApi {
         portal.rotateAperture = true
         portal.orientedCollision = true
         portal.obbRotation = rotation
+        portal.keepFrameForInterpolation()
         portal.markChanged()
         val partner = portal.partner()
         partner?.markChanged()
