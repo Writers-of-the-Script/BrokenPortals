@@ -1,10 +1,12 @@
 package dev.dominiklol.brokenportals.impl.far
 
+import dev.dominiklol.brokenportals.impl.routing.PortalRouteData
 import dev.dominiklol.brokenportals.impl.routing.PortalRoutes
 import dev.dominiklol.brokenportals.api.PortalPlane
 import dev.dominiklol.brokenportals.impl.block.PortalControllerBlockEntity
 import net.minecraft.core.BlockPos
 import dev.dominiklol.brokenportals.impl.compat.sable.SablePortalMount
+import dev.dominiklol.brokenportals.impl.compat.sable.ShipLocation
 import net.minecraft.core.SectionPos
 import net.minecraft.server.MinecraftServer
 import net.minecraft.server.level.ServerLevel
@@ -32,6 +34,7 @@ internal object PortalChunkRange {
         private val exit: Area,
         private val radius: Int,
         private val sight: Sight?,
+        val ship: ShipLocation?,
     ) {
         fun wants(x: Int, z: Int): Boolean {
             if (near.contains(x, z)) return true
@@ -90,16 +93,18 @@ internal object PortalChunkRange {
 
         val partner = PortalRoutes.partner(server, be, player)
 
-        // Sable owns plot packets and tickets, even when the controller is temporarily unavailable.
-        val terrain = partner?.controllerCenter ?: Vec3.atCenterOf(dest)
+        val plot = SablePortalMount.isPlot(target, ChunkPos(dest))
+        val ship = if (plot) PortalRouteData.get(server).ship(route) else null
+        if (plot && partner == null && ship == null) return null
+        val lastSeen = ship?.controller ?: dest
+        val terrain = partner?.controllerCenter ?: Vec3.atCenterOf(lastSeen)
         val controllerChunk = ChunkPos(BlockPos.containing(terrain))
-        if (SablePortalMount.isPlot(target, controllerChunk)) return null
 
         val focus = partner
             ?.let { p -> be.transformTo(p)?.point(closestPoint(be.worldAabb, eye)) }
             ?: terrain
         val fc = ChunkPos(BlockPos.containing(focus))
-        val exit = partner?.worldAabb ?: AABB(dest)
+        val exit = partner?.worldAabb ?: AABB(lastSeen)
 
         val exitArea = Area(
             SectionPos.posToSectionCoord(exit.minX), SectionPos.posToSectionCoord(exit.maxX),
@@ -115,12 +120,14 @@ internal object PortalChunkRange {
         val sight = partner?.let { p -> be.transformTo(p)?.let { Sight(it.point(eye), p.portalPlane) } }
 
         return Range(target, controllerChunk, fc, all.x0, all.x1, all.z0, all.z1,
-            around(min(r, FarChunks.nearRadius)), exitArea, r, sight)
+            around(min(r, FarChunks.nearRadius)), exitArea, r, sight, ship)
     }
 
     fun ticket(range: Range) {
         val source = range.level.chunkSource
         source.addRegionTicket(FarChunkSender.TICKET, range.dest, PARTNER_TICK_RADIUS, range.dest)
+
+        range.ship?.forEachChunk { source.addRegionTicket(FarChunkSender.TICKET, it, PARTNER_TICK_RADIUS, it) }
 
         val sim = FarChunks.simulationRadius
 
@@ -141,6 +148,7 @@ internal object PortalChunkRange {
 
     inline fun forEachChunk(range: Range, action: (key: Long, priority: Int, far: Boolean) -> Unit) {
         action(range.dest.toLong(), 0, false)
+        range.ship?.forEachChunk { action(it.toLong(), range.priority(it.x, it.z), false) }
         for (x in range.x0..range.x1) for (z in range.z0..range.z1) {
             if (range.wants(x, z)) action(ChunkPos.asLong(x, z), range.priority(x, z), !range.near.contains(x, z))
         }

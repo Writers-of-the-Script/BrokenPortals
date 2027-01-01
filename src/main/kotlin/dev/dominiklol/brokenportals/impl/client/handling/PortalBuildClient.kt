@@ -85,7 +85,7 @@ internal object PortalBuildClient {
     private val HOT = Color(1f, 1f, 0.4f)
 
     var grid = PortalBuilderGrab.Snap.HALF
-    var fillHoles = true
+    var fillHoles = false
 
     private var draft: Draft? = null
     private var turn = 0

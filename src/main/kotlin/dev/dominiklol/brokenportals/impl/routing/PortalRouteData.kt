@@ -1,5 +1,6 @@
 package dev.dominiklol.brokenportals.impl.routing
 
+import dev.dominiklol.brokenportals.impl.compat.sable.ShipLocation
 import net.minecraft.core.BlockPos
 import net.minecraft.core.GlobalPos
 import net.minecraft.core.HolderLookup
@@ -19,6 +20,18 @@ internal class PortalRouteData : SavedData() {
     // Retain moved identities for partners that were unloaded during assembly.
     private val moved = mutableMapOf<UUID, GlobalPos>()
 
+    private val ships = mutableMapOf<GlobalPos, ShipLocation>()
+
+    fun ship(controller: GlobalPos): ShipLocation? = ships[controller]
+
+    fun rememberShip(controller: GlobalPos, location: ShipLocation) {
+        if (ships.put(controller, location) != location) setDirty()
+    }
+
+    fun forgetShip(controller: GlobalPos) {
+        if (ships.remove(controller) != null) setDirty()
+    }
+
     fun location(id: UUID): GlobalPos? = moved[id]
 
     fun relocate(id: UUID, destination: GlobalPos) {
@@ -27,12 +40,12 @@ internal class PortalRouteData : SavedData() {
 
     fun migrateRoutes(server: MinecraftServer, moves: Map<GlobalPos, GlobalPos>) {
         if (moves.isEmpty()) return
-        for ((player, routes) in byPlayer.toMap()) {
+        for ([player, routes] in byPlayer.toMap()) {
             val affected = routes.filter { it.key in moves || it.value in moves }
             for (master in affected.keys) {
                 if (master in moves) PortalRoutes.setPersonal(server, player, master, null)
             }
-            for ((master, entrance) in affected) {
+            for ([master, entrance] in affected) {
                 PortalRoutes.setPersonal(server, player, moves[master] ?: master, moves[entrance] ?: entrance)
             }
         }
@@ -56,7 +69,7 @@ internal class PortalRouteData : SavedData() {
 
     override fun save(tag: CompoundTag, registries: HolderLookup.Provider): CompoundTag {
         val list = ListTag()
-        for ((player, routes) in byPlayer) for ((master, entrance) in routes) {
+        for ([player, routes] in byPlayer) for ([master, entrance] in routes) {
             list.add(CompoundTag().apply {
                 putUUID("player", player)
                 put("master", writeAddress(master))
@@ -65,8 +78,11 @@ internal class PortalRouteData : SavedData() {
         }
         tag.put("routes", list)
         val locations = ListTag()
-        for ((id, address) in moved) locations.add(writeAddress(address).apply { putUUID("id", id) })
+        for ([id, address] in moved) locations.add(writeAddress(address).apply { putUUID("id", id) })
         tag.put("movedControllers", locations)
+        val seen = ListTag()
+        for ([controller, ship] in ships) seen.add(ship.write(writeAddress(controller)))
+        tag.put("ships", seen)
         return tag
     }
 
@@ -100,6 +116,10 @@ internal class PortalRouteData : SavedData() {
             for (entry in tag.getList("movedControllers", Tag.TAG_COMPOUND.toInt())) {
                 val record = entry as CompoundTag
                 if (record.hasUUID("id")) data.moved[record.getUUID("id")] = readAddress(record) ?: continue
+            }
+            for (entry in tag.getList("ships", Tag.TAG_COMPOUND.toInt())) {
+                val record = entry as CompoundTag
+                data.ships[readAddress(record) ?: continue] = ShipLocation.read(record) ?: continue
             }
             return data
         }

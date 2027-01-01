@@ -421,9 +421,13 @@ internal class PortalJobCollector {
         if (cache.pairs.isEmpty()) return emptyList()
         val jobs = ArrayList<Job>()
 
-        val maxDist = if (maxViewDistance > 0.0) maxViewDistance
-
+        val normalDist = if (maxViewDistance > 0.0) maxViewDistance
         else Minecraft.getInstance().options.renderDistance().get() * 16.0
+
+        val maxDist = if (view.depth == 0) normalDist else {
+            val toExit = view.exitPlane?.closestOnPlane(view.pos)?.distanceTo(view.pos) ?: 0.0
+            min(normalDist, PortalTerrain.limit(normalDist.toFloat(), toExit.toFloat()).toDouble())
+        }
 
         if (debugSkips && view.depth == 0 && skipLogFrame != frame) {
             val now = System.currentTimeMillis()

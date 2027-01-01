@@ -500,6 +500,7 @@ class PortalControllerBlockEntity(type: BlockEntityType<*>, pos: BlockPos, state
         if (!boxReady || (level.gameTime + blockPos.asLong()) % BOX_REFRESH_TICKS == 0L) refreshBox()
 
         if (mounted || (level.gameTime + blockPos.asLong()) % 20L == 0L) refreshMount(level)
+        if (mounted) PortalRoutes.rememberShip(level.server, this)
 
         if ((level.gameTime + blockPos.asLong()) % 20L == 0L && keepFrameForInterpolation()) {
             PortalCrossings.invalidate()

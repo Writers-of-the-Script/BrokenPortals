@@ -952,7 +952,7 @@ object PortalRenderer {
         for (axis in Direction.Axis.entries) {
             val margin = min(FOG_SAMPLE_MARGIN, (box.max(axis) - box.min(axis)) / 4)
             near = near.with(axis, if (axis == plane.axis) plane.center.get(axis)
-            else near.get(axis).coerceIn(box.min(axis) + margin, box.max(axis) - margin))
+                else near.get(axis).coerceIn(box.min(axis) + margin, box.max(axis) - margin))
         }
         near = plane.toWorld(near)
         val sample = near.add(inward)
@@ -1109,7 +1109,7 @@ object PortalRenderer {
                 cropFrustum(vView, recursive.projection, recursive.minX, recursive.maxX, recursive.minY, recursive.maxY, vPos)
             } else Frustum(vView, base).also { it.prepare(vPos.x, vPos.y, vPos.z) }
             ctx.mc.profiler.push("terrain_prepare")
-            PortalTerrain.reach = PortalTerrain.reachOf(view.depth + 1)
+            PortalTerrain.reach = PortalTerrain.reachOf(view.depth + 1, toExit(job, vPos))
             val prepared =
                 ctx.terrain.prepare(ctx.lr, ctx.level, vPos, warmFrustum, twistBounds)
             ctx.mc.profiler.pop()
@@ -1235,7 +1235,7 @@ object PortalRenderer {
             } else try {
                 ctx.mc.profiler.push("terrain_lists")
                 // The views inside of this one have changed it.
-                PortalTerrain.reach = PortalTerrain.reachOf(view.depth + 1)
+                PortalTerrain.reach = PortalTerrain.reachOf(view.depth + 1, toExit(job, vPos))
                 val ready = ctx.terrain.beginFace(ctx.lr, ctx.level, vPos, faceFrustum, prepared, job.planeB, twistBounds)
                 ctx.mc.profiler.pop()
                 if (!ready) {
@@ -1577,6 +1577,16 @@ object PortalRenderer {
         }
     }
 
+    internal fun toExit(job: Job, eye: Vec3): Float = job.planeB.closestOnPlane(eye).distanceTo(eye).toFloat()
+
+    internal fun limitFog(fog: FloatArray, limit: Float): FloatArray {
+        if (fog[1] <= limit) return fog
+        return fog.copyOf().also {
+            it[0] = min(fog[0], limit - Mth.clamp(limit / 10f, 4f, 64f))
+            it[1] = limit
+        }
+    }
+
     internal fun geometryTwist(job: Job): PortalGeometryInterpolation.Twist? {
         if (job.mirror) return null
         val entry = job.a ?: return null
@@ -1655,7 +1665,8 @@ object PortalRenderer {
             RenderSystem.depthMask(true)
         }
 
-        val terrainDistance = max(renderDistance, 32f)
+        val limit = PortalTerrain.limit(renderDistance, toExit(job, vPos))
+        val terrainDistance = max(min(renderDistance, limit), 32f)
         withExitFluid { FogRenderer.setupFog(camera, FogRenderer.FogMode.FOG_TERRAIN, terrainDistance, foggy, partial) }
         if (terrainFogOffset > 0f && !foggy && fluid == FogType.NONE &&
             RenderSystem.getShaderFogEnd() >= terrainDistance * 0.9f
@@ -1671,7 +1682,7 @@ object PortalRenderer {
             RenderSystem.getShaderFogEnd() >= terrainDistance * 0.9f
         ) {
             val range = if (depth > 1 && job.a?.noFog == true) floatArrayOf(NO_FOG, NO_FOG * 2f)
-            else tunnelFogFor(job, vPos, depth, ref.start, ref.end, terrainDistance)
+            else tunnelFogFor(job, vPos, depth, ref.start, ref.end, max(renderDistance, 32f))?.let { limitFog(it, limit) }
             range?.let { [start, end] ->
                 RenderSystem.setShaderFogStart(start)
                 RenderSystem.setShaderFogEnd(end)
@@ -1921,11 +1932,15 @@ object PortalRenderer {
         val twist = geometryTwist(job)
         if (twist != null) PortalGeometryInterpolation.begin(twist, vPos, ctx.level)
 
+        val limit = PortalTerrain.limit(ctx.gameRenderer.renderDistance, toExit(job, vPos))
+            .takeIf { it != PortalTerrain.NO_LIMIT } ?: 0f
+
         try {
             IrisPortalFrames.renderFrame(
                 ctx.lr, ctx.camera, ctx.gameRenderer, ctx.deltaTracker,
                 vPos, vView, ctx.baseProjection, job.planeB, depth, key, target, showSelf,
-                cullFar = IrisCompat.cullDistanceFor(depth),
+                cullFar = IrisCompat.cullDistanceFor(depth).takeIf { it > 0f } ?: limit,
+                drawDistance = limit,
                 cullProjection = irisCullProjection,
                 capsPlane = job.planeB.takeIf { !job.mirror && capsEnabled(job.a, job.b) },
                 capsOwner = job.b,
@@ -2080,6 +2095,9 @@ object PortalRenderer {
         showNearSelf: Boolean = false,
     ) {
         val exitBox = exit?.quadBox
+        val limit = exit?.let {
+            PortalTerrain.limit(ctx.gameRenderer.renderDistance, it.closestOnPlane(vPos).distanceTo(vPos).toFloat())
+        }?.toDouble() ?: Double.MAX_VALUE
         val mc = ctx.mc
         val level = ctx.level
         val camera = ctx.camera
@@ -2111,6 +2129,7 @@ object PortalRenderer {
                 val renderBox = entity.boundingBox.move(renderShift)
                 if (onlyIn != null && !onlyIn.intersects(renderBox)) continue
                 val straddling = entry != null && PortalEntityCrossing.straddles(renderBox, entry)
+                if (!straddling && at.distanceTo(vPos) > limit) continue
                 val cullFrom = cullPoint(at, vPos, exitBox)
                 if (!entityDispatcher.shouldRender(entity, frustum, cullFrom.x, cullFrom.y, cullFrom.z) &&
                     !(straddling && frustum.isVisible(PortalEntityCrossing.mapBox(
@@ -2585,7 +2604,9 @@ object PortalRenderer {
         val mode = IrisCompat.planeFogMode
         if (mode == IrisCompat.PLANE_FOG_OFF) return null
         val distance = IrisCompat.planeFogDistance.takeIf { it > 0f }
-            ?: (Minecraft.getInstance().options.effectiveRenderDistance * 16f)
+            ?: (Minecraft.getInstance().options.effectiveRenderDistance * 16f).let {
+                if (view.depth > 0) min(it, PortalTerrain.limit(it, 0f)) else it
+            }
         val start = distance * IrisCompat.planeFogStart
         val end = distance * IrisCompat.planeFogEnd
         if (end <= start) return null

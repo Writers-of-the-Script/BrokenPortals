@@ -4,6 +4,7 @@ import dev.dominiklol.brokenportals.api.PortalResult
 import dev.dominiklol.brokenportals.api.PortalSide
 import dev.dominiklol.brokenportals.api.surface.PortalApi
 import dev.dominiklol.brokenportals.impl.block.PortalControllerBlockEntity
+import dev.dominiklol.brokenportals.impl.compat.sable.ShipLocation
 import dev.dominiklol.brokenportals.impl.registry.BPPackets
 import net.minecraft.core.BlockPos
 import net.minecraft.core.GlobalPos
@@ -22,13 +23,17 @@ object PortalRoutes {
 
     fun sync(player: ServerPlayer) {
         if (!synced.add(player.connection)) return
-        for ((master, source) in PortalRouteData.get(player.serverLevel().server).routes(player.uuid)) {
+        for ([master, source] in PortalRouteData.get(player.serverLevel().server).routes(player.uuid)) {
             PacketSender.sendToPlayer(player, BPPackets.PORTAL_ROUTE_PACKET.of(PortalRouteUpdate(master, source)))
         }
     }
 
     fun address(portal: PortalControllerBlockEntity): GlobalPos? =
         portal.level?.let { GlobalPos.of(it.dimension(), portal.blockPos) }
+
+    internal fun rememberShip(server: MinecraftServer, portal: PortalControllerBlockEntity) {
+        PortalRouteData.get(server).rememberShip(address(portal) ?: return, ShipLocation.of(portal) ?: return)
+    }
 
     fun configured(portal: PortalControllerBlockEntity): GlobalPos? {
         val pos = portal.linkedPos ?: return null

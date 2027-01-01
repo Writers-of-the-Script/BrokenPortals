@@ -8,6 +8,7 @@ import dev.dominiklol.brokenportals.impl.client.compat.iris.IrisCompat
 import dev.dominiklol.brokenportals.impl.client.renderer.PortalRenderer
 import dev.dominiklol.brokenportals.impl.client.renderer.PortalRendererStage
 import dev.dominiklol.brokenportals.impl.client.renderer.trace.PortalTracer
+import dev.dominiklol.brokenportals.impl.client.terrain.PortalTerrain
 import net.minecraft.commands.SharedSuggestionProvider
 import net.thebrokenscript.brokencore.api.commands.CommandDSL
 import net.thebrokenscript.brokencore.api.commands.arguments.EnumArgument
@@ -33,6 +34,11 @@ object BPClientCommands {
 
                 add("immPtlDepth [depth]", IntegerArgumentType.integer(0, 3)) {
                     ImmPtlViews.maxDepth = IntegerArgumentType.getInteger(it, "depth")
+                    0
+                }
+
+                add("renderDistance [chunks]", IntegerArgumentType.integer(0, 64)) {
+                    PortalTerrain.maxChunks = IntegerArgumentType.getInteger(it, "chunks")
                     0
                 }
 

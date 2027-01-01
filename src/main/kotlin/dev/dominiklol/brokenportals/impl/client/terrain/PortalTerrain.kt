@@ -60,10 +60,23 @@ interface PortalTerrain {
 
         internal var reach = NESTED_BLOCKS
 
-        internal fun reachOf(depth: Int): Float {
+
+        var maxChunks = 16
+
+        private val distantHorizons by lazy { PlatformUtil.isModLoadedEarly("distanthorizons") }
+
+        internal fun reachOf(depth: Int, toExit: Float = 0f): Float {
             val full = Minecraft.getInstance().options.effectiveRenderDistance * 16f
-            return if (depth <= 1) full else min(full, NESTED_BLOCKS)
+            return if (depth <= 1) min(full, limit(full, toExit)) else min(full, NESTED_BLOCKS)
         }
+
+        internal fun limit(renderDistance: Float, toExit: Float): Float {
+            if (maxChunks <= 0 || distantHorizons) return NO_LIMIT
+            val limit = maxChunks * 16f + toExit
+            return if (limit < renderDistance) limit else NO_LIMIT
+        }
+
+        internal const val NO_LIMIT = Float.MAX_VALUE
 
         const val REUSE_FRAMES = 10
 

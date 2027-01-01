@@ -40,6 +40,8 @@ object FarChunkSender {
         var next = 0
 
         val full = HashSet<PortalControllerBlockEntity>()
+
+        val seenUntil = Long2IntOpenHashMap()
     }
 
     private val states = HashMap<UUID, State>()
@@ -102,6 +104,8 @@ object FarChunkSender {
 
     private const val TICKET_REFRESH = 20
 
+    private const val SEEN_TICKS = 100
+
     private const val UNLOADS_PER_PASS = 32
 
     private fun update(server: MinecraftServer, player: ServerPlayer, refreshTickets: Boolean) {
@@ -121,6 +125,14 @@ object FarChunkSender {
         val nested = NestedPortalChunks.collect(server, player, viewed, refresh)
         val view = player.chunkTrackingView
         val wanted = wanted(server, player, level, st.full, viewed, nested[level], refresh)
+
+        val now = server.tickCount
+
+        val old = st.seenUntil.long2IntEntrySet().fastIterator()
+        while (old.hasNext()) if (old.next().intValue < now) old.remove()
+
+        val seen = wanted.keys.iterator()
+        while (seen.hasNext()) st.seenUntil.put(seen.nextLong(), now + SEEN_TICKS)
 
         var unloads = UNLOADS_PER_PASS
         val it = st.sent.iterator()
@@ -142,7 +154,9 @@ object FarChunkSender {
         }
 
         val missing = Long2IntOpenHashMap()
-        for (e in wanted.long2IntEntrySet()) {
+        val entries = wanted.long2IntEntrySet().fastIterator()
+        while (entries.hasNext()) {
+            val e = entries.next()
             val p = e.longKey
             if (st.sent.contains(p) || view.contains(ChunkPos.getX(p), ChunkPos.getZ(p))) continue
             if (!SablePortalMount.isPlot(level, ChunkPos(p))) missing.put(p, e.intValue)
@@ -260,6 +274,12 @@ object FarChunkSender {
 
     fun adopt(player: ServerPlayer, level: ServerLevel, chunks: LongSet) {
         states[player.uuid] = State(player, level).also { it.sent.addAll(chunks) }
+    }
+
+    @JvmStatic
+    fun isWanted(player: ServerPlayer, chunkX: Int, chunkZ: Int): Boolean {
+        val st = states[player.uuid] ?: return false
+        return st.player === player && st.level === player.level() && st.seenUntil.containsKey(ChunkPos.asLong(chunkX, chunkZ))
     }
 
     @JvmStatic

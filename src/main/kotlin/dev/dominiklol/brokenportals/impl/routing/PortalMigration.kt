@@ -83,6 +83,7 @@ internal class PortalMigration {
                         (known == null || known == old || known == here)) {
                         moves[old] = here
                         data.relocate(state.id, here)
+                        data.forgetShip(old)
                         state.destination?.let { restored[portal] = it }
                     } else {
                         state.id = UUID.randomUUID()

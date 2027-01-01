@@ -335,7 +335,7 @@ internal fun PortalRenderer.drawRepeatedTerrain(ctx: Ctx, view: View, job: Job):
     val first = layers.first()
     val recursive = PortalTerrain.RecursivePass(job.planeB, ctx.baseProjection, -1f, 1f, -1f, 1f)
     ctx.terrain.setPass(null, null, recursive)
-    PortalTerrain.reach = PortalTerrain.reachOf(view.depth + 1)
+    PortalTerrain.reach = PortalTerrain.reachOf(view.depth + 1, vanillaExitDistance(ctx, job, first.eye))
     try {
         val shared = !irisMode && ctx.terrain === VanillaTerrain && job.transform.isTranslation
         if (shared) {
@@ -382,6 +382,9 @@ internal fun PortalRenderer.drawRepeatedTerrain(ctx: Ctx, view: View, job: Job):
     }
 }
 
+private fun PortalRenderer.vanillaExitDistance(ctx: Ctx, job: Job, eye: Vec3): Float =
+    if (ctx.terrain === VanillaTerrain) toExit(job, eye) else 0f
+
 private fun PortalRenderer.layerFogs(ctx: Ctx, view: View, job: Job, plan: RepeatPlan): Array<FloatArray?>? {
     val noFog = job.a?.noFog == true
     if (!recursionFog && !noFog) return null
@@ -399,7 +402,8 @@ private fun PortalRenderer.layerFogs(ctx: Ctx, view: View, job: Job, plan: Repea
         val depth = view.depth + i + 1
         tunnelFogFor(job, plan.layers[i].eye, depth, ref.start, ref.end, renderDistance, start, end)?.let {
             val t = ((depth - 1 - start) / (end - start)).coerceIn(0f, 1f)
-            floatArrayOf(it[0], it[1], t * t * (3f - 2f * t))
+            val limited = limitFog(it, PortalTerrain.limit(ctx.gameRenderer.renderDistance, toExit(job, plan.layers[i].eye)))
+            floatArrayOf(limited[0], limited[1], t * t * (3f - 2f * t))
         }
     }
 }
@@ -797,7 +801,7 @@ private fun PortalRenderer.drawPicture(
     applyLayerFog(view, roomFog)
 
     if (!shared) {
-        PortalTerrain.reach = PortalTerrain.reachOf(view.depth + 1)
+        PortalTerrain.reach = PortalTerrain.reachOf(view.depth + 1, vanillaExitDistance(ctx, job, p))
         ctx.terrain.setPass(layerKey(view, job, index), rotation, recursive)
         val prepared = ctx.terrain.prepare(ctx.lr, ctx.level, p, room.frustum, twistBounds)
         if (!ctx.terrain.beginFace(ctx.lr, ctx.level, p, room.frustum, prepared, job.planeB, twistBounds)) return false

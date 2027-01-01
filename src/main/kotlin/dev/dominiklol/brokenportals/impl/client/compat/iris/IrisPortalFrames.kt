@@ -73,6 +73,12 @@ object IrisPortalFrames {
     @JvmStatic
     fun shouldFreezeSharedState(): Boolean = inFrame && !foreignPipeline
 
+    private var viewDistance = 0f
+
+    @JvmStatic
+    fun renderDistance(normal: Int): Int =
+        if (inFrame && viewDistance > 0f) minOf(normal, viewDistance.toInt()) else normal
+
     private var refreshingCustomUniforms = false
 
     @JvmStatic
@@ -206,6 +212,7 @@ object IrisPortalFrames {
         out: TextureTarget,
         showSelf: Boolean,
         cullFar: Float = 0f,
+        drawDistance: Float = 0f,
         cullProjection: Matrix4f? = null,
         capsPlane: PortalPlane? = null,
         capsOwner: PortalControllerBlockEntity? = null,
@@ -255,6 +262,7 @@ object IrisPortalFrames {
             inFrame = true
             viewKey = k
             viewDepth = depth
+            viewDistance = drawDistance
 
             IrisShadowReuse.beginFrame(pipeline, view, anchorShadows)
 
@@ -360,6 +368,7 @@ object IrisPortalFrames {
                 inFrame = false
                 viewKey = 0L
                 viewDepth = 0
+                viewDistance = 0f
 
                 IrisShadowReuse.endFrame()
 

@@ -5,7 +5,6 @@ import net.minecraft.client.KeyMapping
 import net.thebrokenscript.brokencore.api.util.Side
 import net.thebrokenscript.brokencore.api.util.SideOnly
 
-/** Created together with the game options, which is before mods are loaded, so nothing else belongs in here. */
 @SideOnly(Side.CLIENT)
 object PortalKeys {
     @JvmField

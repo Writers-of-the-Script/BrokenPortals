@@ -359,7 +359,7 @@ class PortalEditorScreen(state: PortalEditorState) : PortalTabbedScreen(Componen
         hint("many portals in one view, no particles after the first", left + 120, y)
 
         y = row(6)
-        addRenderableWidget(checkbox("No fog", noFog, left, y) { noFog = it })
+        addRenderableWidget(checkbox("No Recursive fog", noFog, left, y) { noFog = it })
         hint("a recursion ends in a picture of itself, not in fog", left + 110, y)
     }
 

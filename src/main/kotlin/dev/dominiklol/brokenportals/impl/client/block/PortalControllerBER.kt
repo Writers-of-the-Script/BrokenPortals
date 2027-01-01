@@ -1,5 +1,7 @@
 package dev.dominiklol.brokenportals.impl.client.block
 
+import dev.dominiklol.brokenportals.impl.compat.sable.SablePortalMount
+import net.minecraft.world.level.ChunkPos
 import com.mojang.blaze3d.vertex.ByteBufferBuilder
 import com.mojang.blaze3d.vertex.PoseStack
 import com.mojang.blaze3d.vertex.VertexConsumer
@@ -309,6 +311,10 @@ class PortalControllerBER : BlockEntityRenderer<PortalControllerBlockEntity> {
                     label += "$heading ${target.toShortString()}: waiting for chunk" to YELLOW_TEXT
                 }
 
+                other == null && SablePortalMount.isPlot(level, ChunkPos(target)) -> {
+                    label += "$heading waiting for contraption" to YELLOW_TEXT
+                }
+
                 other == null -> {
                     line(lines(), pose, center, to, RED)
                     arrowHead(lines(), pose, center, to, RED, 0.3)
@@ -360,13 +366,10 @@ class PortalControllerBER : BlockEntityRenderer<PortalControllerBlockEntity> {
         val plane = be.portalPlane
         if (!plane.hasArea) return
         val axes = PortalMaskAxes(be, plane)
-
         val across = be.localVector(axes.across)
         val down = be.localVector(axes.down)
-
         val center = be.localVector(plane.center.subtract(be.controllerCenter)).add(0.5, 0.5, 0.5)
             .add(dir(PortalGun.outward(be)).scale(RIM_GAP))
-
         val width = across.length() / 2
         val height = down.length() / 2
         val right = across.normalize()
