@@ -47,7 +47,7 @@ jobs:
                   cp "$CRATE_DIR/target/${{ matrix.triple }}/release/${{ matrix.lib }}" "dist/${{ matrix.out }}"
                   ls -la dist
 
-            - uses: actions/upload-artifact@v3
+            - uses: actions/upload-artifact@v7
               with:
                   name: ${{ matrix.out }}
                   path: dist/${{ matrix.out }}
@@ -87,7 +87,7 @@ jobs:
                   cp "$CRATE_DIR/target/${{ matrix.triple }}/release/portal_rapier.dll" "dist/${{ matrix.out }}"
                   ls -la dist
 
-            - uses: actions/upload-artifact@v3
+            - uses: actions/upload-artifact@v7
               with:
                   name: ${{ matrix.out }}
                   path: dist/${{ matrix.out }}
@@ -99,7 +99,7 @@ jobs:
         steps:
             - uses: actions/checkout@v7
 
-            - uses: actions/download-artifact@v3
+            - uses: actions/download-artifact@v8
               with:
                   path: artifacts
 
@@ -128,7 +128,7 @@ jobs:
                   print(out, out.stat().st_size, "bytes")
                   PY
 
-            - uses: actions/upload-artifact@v3
+            - uses: actions/upload-artifact@v7
               with:
                   name: portal_rapier_binaries
                   path: ${{ env.NATIVES_OUT }}/portal_rapier_binaries.zip
