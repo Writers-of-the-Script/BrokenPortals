@@ -15,7 +15,13 @@ loom.runs.configureEach {
     displayName.set("Portals Fabric - $name")
 }
 
+// Portals Compat finalized for Sable 2.0.7
+val testingSableCompat = false
+
+// Portals Compat finalized for DH 3.5.0
 val testingDHCompat = false
+
+val disableSodium = false
 
 val devMods = configurations.create("devMods") {
     isCanBeConsumed = false
@@ -31,61 +37,49 @@ dependencies {
 
     modLocalRuntime("maven.modrinth:jade:${"jade_fabric"()}")
 
+    modCompileOnly("dev.ryanhcode.sable:sable-fabric-${"minecraft_version"()}:${"sable_version"()}") { isTransitive = false }
+    modCompileOnly("net.caffeinemc:sodium-fabric:${"sodium_version"()}+mc1.21.1") { isTransitive = false }
+    modCompileOnly("maven.modrinth:iris:1.8.14-beta.1+1.21.1-fabric") { isTransitive = false }
+
     devMods("maven.modrinth:N6n5dqoA:vHcXJQqi") // Axiom
+    devMods("maven.modrinth:ok-zoomer:10.0.0-beta.13+fabric")
 
-    // zume (crashes datagen for some reason)
-//    modLocalRuntime("maven.modrinth:zume:1.2.0")
-
-    // ============== COMPAT ==============
-    // Comment recipe viewers & map mods out for commits! They add unnecessary noise to dev environments!
-    // Runtime-only test mods: use modLocalRuntime (remapped, never passed on to consumers).
-
-    // rendering
-    // TODO: Make sure these are correct for fabric
-//    modLocalRuntime("maven.modrinth:sodium:mc1.21.1-0.8.13-beta.2-fabric")
-//    modLocalRuntime("maven.modrinth:iris:1.8.14-beta.1+1.21.1-fabric")
-//    modLocalRuntime("maven.modrinth:sodium-extra:mc1.21.1-0.9.3+fabric")
-
-    // minimap mods
-    // TODO: Find fabric versions
-
-    // recipe viewers
-//    modLocalRuntime("mezz.jei:jei-${"minecraft_version"()}-fabric:${"jei_version"()}")
-//    modLocalRuntime("me.shedaniel:RoughlyEnoughItems-fabric:${"rei_version"()}")
-//    modLocalRuntime("dev.emi:emi-fabric:${"emi_version"()}")
-    // needed for REI
-//    modLocalRuntime("me.shedaniel.cloth:cloth-config-fabric:${"cloth_config_version"()}")
-//    modLocalRuntime("dev.architectury:architectury-fabric:${"arch_api_version"()}")
+    if (!disableSodium) {
+        devMods("net.caffeinemc:sodium-fabric:${"sodium_version"()}+mc1.21.1")
+    }
 
     if (testingDHCompat) {
-        modLocalRuntime("maven.modrinth:DistantHorizons:3.5.0-1.21.1")
+        devMods("maven.modrinth:DistantHorizons:3.5.0-1.21.1")
+    }
+
+    if (testingSableCompat) {
+        devMods("dev.ryanhcode.sable:sable-fabric-${"minecraft_version"()}:${"sable_version"()}")
     }
 
     compileOnly("maven.modrinth:DistantHorizons:3.5.0-1.21.1")
     compileOnly("maven.modrinth:DistantHorizonsAPI:7.4.0")
 
-    // REI's API is largely loader-specific :(
-    // compile only: the API artifacts contain a placeholder "rei-fake" mod that must not run
     modCompileOnly("me.shedaniel:RoughlyEnoughItems-api-fabric:${"rei_version"()}")
     modCompileOnly("me.shedaniel:RoughlyEnoughItems-default-plugin-fabric:${"rei_version"()}")
 
-    // voicechat (plain API library, provided by the voicechat mod at runtime)
+    // voicechat
     compileOnly("de.maxhenkel.voicechat:voicechat-api:${"voicechat_api_version"()}")
-    //modLocalRuntime("de.maxhenkel.voicechat:voicechat-fabric:${"voicechat_mod_version"()}")
 
     // Scannable
     modCompileOnly("maven.modrinth:YqFnwJHf:vL0mtBTf")
-    //modLocalRuntime("maven.modrinth:YqFnwJHf:vL0mtBTf")
 
     // flowcraft, maybe for compat later
     modCompileOnly("curse.maven:flowcraft-1801202:9964090")
 }
 
-loom.runs.named("client") {
-    systemProperties.put("fabric.addMods", devMods.files.joinToString(File.pathSeparator) { it.absolutePath })
+loom.runs.configureEach {
+    if (name.startsWith("client") || name.startsWith("server")) {
+        systemProperties.put("fabric.addMods", devMods.files.joinToString(File.pathSeparator) { it.absolutePath })
+    }
 }
 
 tasks.register<DiscordPublish>("publishDiscord") {
+    description = "Portals (Fabric) - Publishing"
     group = "publishing"
     customName = "Portals (Fabric)"
 

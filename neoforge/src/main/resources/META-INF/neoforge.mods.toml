@@ -9,7 +9,8 @@ version="${mod_version}"
 displayName="${mod_name}"
 updateJSONURL="https://api.modrinth.com/updates/brokenportals/forge_updates.json?neoforge=only"
 displayURL="https://modrinth.com/mod/brokenportals"
-logoFile= "logo.png"
+logoFile= "assets/brokenportals/logo.png"
+logoBlur = false
 credits="${mod_credits}"
 authors="${mod_authors}"
 description='''${mod_description}'''

@@ -47,17 +47,6 @@ dependencies {
     if (!disableSodium) {
         clientAdditionalRuntimeClasspath("net.caffeinemc:sodium-neoforge:${"sodium_version"()}+mc1.21.1") { isTransitive = false }
     }
-//    runtimeOnly("maven.modrinth:iris:1.8.14-beta.1+1.21.1-neoforge")
-
-    // minimap mods
-//    runtimeOnly("curse.maven:xaeros-minimap-263420:7598595")
-//    runtimeOnly("curse.maven:xaeros-world-map-317780:7598481")
-//    runtimeOnly("curse.maven:journeymap-32274:7585641")
-
-    // recipe viewers
-//    runtimeOnly("mezz.jei:jei-${"minecraft_version"()}-neoforge:${"jei_version"()}")
-//    runtimeOnly("me.shedaniel:RoughlyEnoughItems-neoforge:${"rei_version"()}")
-//    runtimeOnly("dev.emi:emi-neoforge:${"emi_version"()}")
 
     if (testingDHCompat) {
         runtimeOnly("maven.modrinth:DistantHorizons:3.5.0-1.21.1")
@@ -79,7 +68,6 @@ dependencies {
 
     // voicechat
     compileOnly("de.maxhenkel.voicechat:voicechat-api:${"voicechat_api_version"()}")
-    //runtimeOnly("de.maxhenkel.voicechat:voicechat-neoforge:${"voicechat_mod_version"()}")
 
     // NML
     compileOnly("maven.modrinth:kjZCvAn6:bcszfrVc")

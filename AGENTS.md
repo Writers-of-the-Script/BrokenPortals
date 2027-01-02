@@ -16,7 +16,7 @@ This project is a multi-loader NeoForge and Fabric mod written primarily in Kotl
 
 Shared build configuration can be found in a root `build.gradle.kts` if it exists, and in the `buildSrc` folder. All Gradle configuration is written with the Kotlin DSL.
 
-Any user-facing API should go in the `net.thebrokenscript.brokencore.api` package. Any implementation details should go in the `net.thebrokenscript.brokencore.impl` package.
+Any user-facing API should go in the `dev.dominiklol.brokenportals.api` package. Any implementation details should go in the `dev.dominiklol.brokenportals.impl` package.
 
 Never implement an API for just one loader, always abstract it away so it can be used from any loader, using the Java SPI (Service Provider Interface) where necessary. Look at the existing code in the `platform` packages as examples, as well as the `META-INF` directories in the loader-specific resources folders.
 

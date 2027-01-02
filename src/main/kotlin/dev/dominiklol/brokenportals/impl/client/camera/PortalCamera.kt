@@ -4,6 +4,7 @@ import com.mojang.logging.LogUtils
 import dev.dominiklol.brokenportals.api.PortalPlane
 import dev.dominiklol.brokenportals.api.client.ClientPortalRegistry
 import dev.dominiklol.brokenportals.impl.block.PortalControllerBlockEntity
+import dev.dominiklol.brokenportals.impl.block.maskOpenAt
 import dev.dominiklol.brokenportals.impl.client.handling.PortalEntityCrossing
 import dev.dominiklol.brokenportals.impl.client.handling.PortalRouteClient
 import dev.dominiklol.brokenportals.impl.client.renderer.PortalExitSmoothing
@@ -119,6 +120,7 @@ object PortalCamera {
             val key = a.blockPos.asLong()
             val plane = a.portalPlane
             if (!plane.containsLaterally(pos)) continue
+            if (!a.maskOpenAt(pos, plane) && !a.maskOpenAt(reference, plane)) continue
             seenKeys.add(key)
 
             val dEye = plane.signedDistance(reference)
@@ -166,7 +168,7 @@ object PortalCamera {
 
         val context = CollisionContext.of(player)
 
-        val hit = BlockGetter.traverseBlocks<Vec3?, Unit>(from, to, Unit, { _, pos ->
+        val hit = BlockGetter.traverseBlocks(from, to, Unit, { _, pos ->
             level.getBlockState(pos).getCollisionShape(level, pos, context).clip(from, to, pos)?.location
         }, { null }) ?: return to
 
@@ -271,7 +273,7 @@ object PortalCamera {
     }
 
     private fun shouldTeleportFrom(a: PortalControllerBlockEntity, plane: PortalPlane, pos: Vec3, d: Double, side: Int): Boolean {
-        if (a.exitOnly || PortalRouteClient.destination(a) == null) return false
+        if (a.exitOnly || !a.maskOpenAt(pos, plane) || PortalRouteClient.destination(a) == null) return false
         val onOldSide = pos.add(plane.normal.scale(side * 0.1 - d))
         return a.acceptsFrom(onOldSide)
     }
