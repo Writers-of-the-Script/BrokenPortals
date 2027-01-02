@@ -17,6 +17,11 @@ loom.runs.configureEach {
 
 val testingDHCompat = false
 
+val devMods = configurations.create("devMods") {
+    isCanBeConsumed = false
+    isTransitive = false
+}
+
 dependencies {
     api(rootProject)
     modImplementation(include("net.thebrokenscript:brokencore-fabric:${"brokencore_version"()}")!!)
@@ -25,6 +30,8 @@ dependencies {
     modLocalRuntime("com.terraformersmc:modmenu:${"modmenu_version"()}")
 
     modLocalRuntime("maven.modrinth:jade:${"jade_fabric"()}")
+
+    devMods("maven.modrinth:N6n5dqoA:vHcXJQqi") // Axiom
 
     // zume (crashes datagen for some reason)
 //    modLocalRuntime("maven.modrinth:zume:1.2.0")
@@ -51,11 +58,11 @@ dependencies {
 //    modLocalRuntime("dev.architectury:architectury-fabric:${"arch_api_version"()}")
 
     if (testingDHCompat) {
-        modLocalRuntime("maven.modrinth:DistantHorizons:3.3.3-1.21.1")
+        modLocalRuntime("maven.modrinth:DistantHorizons:3.5.0-1.21.1")
     }
 
-    compileOnly("maven.modrinth:DistantHorizons:3.3.3-1.21.1")
-    compileOnly("maven.modrinth:DistantHorizonsAPI:7.2.0")
+    compileOnly("maven.modrinth:DistantHorizons:3.5.0-1.21.1")
+    compileOnly("maven.modrinth:DistantHorizonsAPI:7.4.0")
 
     // REI's API is largely loader-specific :(
     // compile only: the API artifacts contain a placeholder "rei-fake" mod that must not run
@@ -72,6 +79,10 @@ dependencies {
 
     // flowcraft, maybe for compat later
     modCompileOnly("curse.maven:flowcraft-1801202:9964090")
+}
+
+loom.runs.named("client") {
+    systemProperties.put("fabric.addMods", devMods.files.joinToString(File.pathSeparator) { it.absolutePath })
 }
 
 tasks.register<DiscordPublish>("publishDiscord") {
